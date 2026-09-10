@@ -38,11 +38,15 @@ function extractBlocks(msgEl) {
       out.push({ lang: "cmd", body });
   }
   // FALLBACK: блоки отрендерены не <code> — берём однострочные @-команды из текста
+  // FALLBACK: блоки отрендерены не <code> — берём однострочные @-команды из текста
   if (!out.length) {
     for (const ln of (msgEl.innerText || "").split("\n").map((s) => s.trim())) {
       if (ln.startsWith("@file ")) { out.push({ lang: "file", body: ln }); continue; }
-      if (/^@[a-z0-9_]+\s+\S/.test(ln) && !ln.includes("(") && ln.length < 500)
-        out.push({ lang: "cmd", body: ln });
+      // цель + пробел; отсекаем декораторы (@xxx(...) — точка/скобка сразу после цели)
+      if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
+      if (/^@[a-z0-9_]+\s*\(/i.test(ln)) continue;      // декоратор-стиль: @app (...)
+      if (ln.length > 2000) continue;
+      out.push({ lang: "cmd", body: ln });
     }
   }
   return out;
