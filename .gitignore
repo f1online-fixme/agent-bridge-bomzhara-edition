@@ -1,0 +1,6 @@
+config/hosts.yaml
+config/secrets.yaml
+logs/
+.venv/
+__pycache__/
+.pytest_tmp/

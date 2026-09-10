@@ -1,0 +1,480 @@
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import time
+import hashlib
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from server.config import load_config, load_yaml
+from server.router.pipeline import Pipeline
+from server.router.policy import CircuitBreaker, PolicyEngine
+from server.router.secrets import SecretError, SecretVault
+from server.router.targets import TargetRegistry
+from server.state.journal import Journal
+from server.state.runner import TERMINAL_STATES, ExecRunner
+from server.state.store import ApprovalStore
+from server.terminal.session import TerminalSession
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _probe(path: Path) -> bool:
+    try:
+        r = subprocess.run(
+            [str(path), "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"],
+            capture_output=True, timeout=20, text=True, encoding="utf-8", errors="replace",
+        )
+        ok = r.returncode == 0 and bool(r.stdout.strip())
+        print(f"[bridge] probe {path} → {'OK ' + r.stdout.strip() if ok else 'FAIL'}")
+        return ok
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"[bridge] probe {path} → FAIL: {e}")
+        return False
+
+
+def resolve_shell(shell: str) -> str:
+    if shell != "auto":
+        p = Path(shell)
+        if p.is_file():
+            return str(p)
+        w = shutil.which(shell)
+        if w:
+            return w
+        raise RuntimeError(f"shell не найден: {shell}")
+    candidates = [
+        Path(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        Path(os.environ.get("LOCALAPPDATA", "")) / r"Microsoft\WindowsApps\pwsh.exe",
+    ]
+    w = shutil.which("pwsh")
+    if w and "program files\\windowsapps" not in w.lower():
+        candidates.append(Path(w))
+    candidates.append(Path(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"))
+    for c in candidates:
+        if c.is_file() and _probe(c):
+            return str(c)
+    raise RuntimeError("не найден ни один исполняемый shell (pwsh/powershell)")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    cfg = load_config()
+    app.state.cfg = cfg
+    app.state.journal = Journal(Path(cfg["paths"]["log_dir"]))
+    app.state.paused = False
+
+    shell_path = resolve_shell(cfg["terminal"]["shell"])
+    print(f"[bridge] shell: {shell_path}")
+    init_ps1 = Path(__file__).parent / "terminal" / "init.ps1"
+    init_line = f". '{init_ps1}'"
+
+    session = TerminalSession(shell_path, cwd=cfg["terminal"]["cwd"],
+                              cols=cfg["terminal"]["cols"], rows=cfg["terminal"]["rows"])
+    if session.wait_ready(init_line, timeout=cfg["terminal"]["ready_timeout"]):
+        print("[bridge] shell готов (init.ps1 отработал)")
+    else:
+        print("[bridge] ВНИМАНИЕ: __BRIDGE_READY__ не получен.")
+        tail = session.capture.since(max(0, len(session.capture) - 600))
+        print(f"[bridge] хвост потока: {tail!r}")
+    app.state.session = session   # состояние сессии для всех эндпоинтов
+    vault = SecretVault(ROOT / "config" / "secrets.yaml")
+    policies = load_yaml(ROOT / "config" / "policies.yaml")
+    policy = PolicyEngine(policies)
+    registry = TargetRegistry(ROOT / "config" / "hosts.yaml")
+    cb = policies.get("circuit_breaker") or {}
+    breaker = CircuitBreaker(cb.get("max_consecutive_auto", 10), cb.get("max_per_hour", 60))
+    app.state.pipeline = Pipeline(registry, policy, vault, breaker)
+    app.state.vault = vault
+    app.state.approvals = ApprovalStore(mask_fn=vault.mask)
+
+    try:
+        n_targets = len(registry.resolve("all")) + 1
+    except Exception:
+        n_targets = 1
+    print(f"[bridge] роутинг: целей={n_targets}, секретов={len(vault._values)}")
+
+    app.state.runner = ExecRunner(session, cfg, app.state.journal, mask_fn=vault.mask)
+
+    token = cfg["auth"]["token"] or secrets.token_hex(16)
+    cfg["auth"]["token"] = token
+    print(f"[bridge] готов: http://{cfg['server']['host']}:{cfg['server']['port']}")
+    yield
+    session.close()
+
+
+app = FastAPI(title="agent-bridge", version="0.3.0", lifespan=lifespan)
+
+
+def require_token(request: Request) -> None:
+    cfg = request.app.state.cfg
+    hdr = request.headers.get(cfg["auth"]["header"], "")
+    if not hmac.compare_digest(str(hdr), str(cfg["auth"]["token"])):
+        raise HTTPException(403, "bad token")
+
+
+class ExecRequest(BaseModel):
+    raw: str = Field(min_length=1, max_length=8000)
+    wait_seconds: int = Field(default=0, ge=0, le=120)
+
+
+class TypeRequest(BaseModel):
+    text: str = Field(min_length=0, max_length=4000)
+    submit: bool = False
+
+
+class ApproveRequest(BaseModel):
+    id: str
+    typed: str | None = None
+    wait_seconds: int = Field(default=0, ge=0, le=120)
+
+
+class RejectRequest(BaseModel):
+    id: str
+
+
+class EditRequest(BaseModel):
+    id: str
+    raw: str = Field(min_length=1, max_length=8000)
+
+
+class FileRequest(BaseModel):
+    target: str = "local"
+    path: str = Field(min_length=3, max_length=500)
+    content: str = Field(max_length=2_000_000)
+
+_ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+_BAD_PATH_CHARS = set('<>"|?*\x00')
+
+
+def rec_view(r, vault: SecretVault) -> dict:
+    return {
+        "id": r.id, "command": vault.mask(r.command), "state": r.state,
+        "exit_code": r.exit_code, "prompt_hint": r.prompt_hint,
+        "output_tail": r.output_tail,
+        "created": r.created, "finished": r.finished,
+    }
+
+
+def _raw_of(req: ExecRequest) -> str:
+    raw = req.raw.strip()
+    if not raw:
+        raise HTTPException(422, "пустая команда")
+    return raw
+
+
+def _plan_or_422(app, raw: str):
+    plan = app.state.pipeline.plan(raw)
+    if plan.issues:
+        raise HTTPException(422, detail={
+            "issues": [{"code": i.code, "message": i.message} for i in plan.issues]})
+    return plan
+
+
+async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
+    """Путь исполнения: resolve секретов → старт → breaker → журнал → ожидание."""
+    vault: SecretVault = app.state.vault
+    try:
+        command = vault.resolve(item.rewritten)
+    except SecretError as e:
+        raise HTTPException(422, str(e))
+    runner: ExecRunner = app.state.runner
+    if runner.busy():
+        raise HTTPException(409, f"terminal busy: {runner.current_id}")
+    exec_id = runner.start(command)
+    app.state.pipeline.breaker.record(item.action, approved)
+    app.state.journal.append({
+        "event": "route", "exec_id": exec_id, "raw": raw,
+        "target": item.target_name, "tier": item.tier,
+        "action": item.action, "rule": item.rule, "approved": approved,
+    })
+    deadline = time.monotonic() + wait_seconds
+    while wait_seconds > 0 and time.monotonic() < deadline:
+        if runner.records[exec_id].state in TERMINAL_STATES:
+            break
+        await asyncio.sleep(0.2)
+    return rec_view(runner.records[exec_id], vault)
+
+
+@app.get("/api/health")
+def health(_: None = Depends(require_token)):
+    s: TerminalSession = app.state.session
+    r: ExecRunner = app.state.runner
+    return {"pid": os.getpid(),
+            "shell_alive": s.is_alive(), "ready": s.ready.is_set(),
+            "busy": r.busy(), "current": r.current_id, "paused": app.state.paused}
+            
+
+@app.get("/api/state")
+def api_state(_: None = Depends(require_token)):
+    s: TerminalSession = app.state.session
+    r: ExecRunner = app.state.runner
+    br = app.state.pipeline.breaker
+    return {
+        "health": {"shell_alive": s.is_alive(), "ready": s.ready.is_set(),
+                   "busy": r.busy(), "current": r.current_id},
+        "paused": app.state.paused,
+        "term": {"cols": app.state.cfg["terminal"]["cols"],
+                 "rows": app.state.cfg["terminal"]["rows"]},        
+        "breaker": {"consecutive": br.consecutive, "window": br.window_size,
+                    "max_consecutive": br.max_consecutive, "max_per_hour": br.max_per_hour,
+                    "tripped": br.tripped()},
+        "pending": app.state.approvals.view(),
+        "recent": [rec_view(x, app.state.vault)
+                   for x in list(r.records.values())[-15:][::-1]],
+    }
+
+
+@app.post("/api/plan")
+def api_plan(req: ExecRequest, _: None = Depends(require_token)):
+    plan = app.state.pipeline.plan(_raw_of(req))
+    return {
+        "raw": plan.raw, "selector": plan.selector,
+        "items": [{"target": i.target_name, "rewritten": i.rewritten,
+                   "tier": i.tier, "action": i.action, "rule": i.rule}
+                  for i in plan.items],
+        "issues": [{"code": i.code, "message": i.message} for i in plan.issues],
+    }
+
+
+@app.post("/api/exec")
+async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
+    """auto → исполнение; confirm/confirm_id → карточка (202)."""
+    if app.state.paused:
+        raise HTTPException(429, "paused (kill switch) — /api/resume")
+    raw = _raw_of(req)
+    plan = _plan_or_422(app, raw)
+    if len(plan.items) != 1:
+        raise HTTPException(422, "multi-target (@all) — очередь в этапе 4")
+    item = plan.items[0]
+
+    if item.action != "auto":
+        ap = app.state.approvals.add(raw, item)
+        app.state.journal.append({
+            "event": "approval_created", "approval_id": ap.id, "raw": raw,
+            "target": item.target_name, "tier": item.tier, "action": item.action})
+        return {"status": "awaiting_approval", "approval_id": ap.id,
+                "code": ap.code, "target": item.target_name,
+                "tier": ap.tier, "action": ap.action, "rewritten": ap.rewritten_masked}
+
+    tripped = app.state.pipeline.breaker.tripped()
+    if tripped:
+        raise HTTPException(429, detail={"reason": f"circuit breaker: {tripped}"})
+    return await _execute(app, raw, item, approved=False, wait_seconds=req.wait_seconds)
+
+
+@app.post("/api/approve")
+async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
+    if app.state.paused:
+        raise HTTPException(429, "paused (kill switch) — /api/resume")
+    ap = app.state.approvals.get(req.id)
+    if not ap:
+        raise HTTPException(404, "unknown approval")
+    if ap.action == "confirm_id":
+        typed = (req.typed or "").strip().lower()
+        if not typed or not hmac.compare_digest(typed, ap.code):
+            raise HTTPException(403, f"введите код карточки ({ap.code}) для подтверждения")
+
+    # --- доставка файла (терминал не используется) ---
+    if ap.kind == "file":
+        try:
+            resolved = app.state.vault.resolve(ap.content or "")
+        except SecretError as e:
+            app.state.journal.append({"event": "file_failed", "approval_id": ap.id, "error": str(e)})
+            raise HTTPException(422, f"секреты: {e}")
+        app.state.approvals.pop(req.id)
+        dest = Path(ap.meta["path"])
+        backup = None
+        if ap.meta.get("existed"):
+            bdir = Path(app.state.cfg["paths"]["log_dir"]) / "backups"
+            bdir.mkdir(parents=True, exist_ok=True)
+            backup = bdir / f"{time.strftime('%Y%m%d_%H%M%S')}_{dest.name}"
+            shutil.copy2(dest, backup)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(resolved, encoding="utf-8", newline="")   # newline="": LF не трогаем
+        app.state.journal.append({
+            "event": "file_written", "approval_id": ap.id, "path": str(dest),
+            "backup": str(backup) if backup else None,
+            "bytes": len(resolved.encode("utf-8")), "sha256": ap.meta.get("sha256"),
+        })
+        return {"written": str(dest), "backup": str(backup) if backup else None,
+                "bytes": len(resolved.encode("utf-8"))}
+
+    # --- обычная команда ---
+    if app.state.runner.busy():
+        raise HTTPException(409, f"terminal busy: {app.state.runner.current_id} — карточка остаётся в очереди")
+    app.state.approvals.pop(req.id)
+    app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
+                              "raw": ap.raw, "edited": ap.edited})
+    return await _execute(app, ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
+
+
+@app.post("/api/reject")
+def api_reject(req: RejectRequest, _: None = Depends(require_token)):
+    ap = app.state.approvals.pop(req.id)
+    if not ap:
+        raise HTTPException(404, "unknown approval")
+    app.state.pipeline.breaker.record(ap.action, True)   # решение человека
+    app.state.journal.append({"event": "approval_rejected", "approval_id": ap.id, "raw": ap.raw})
+    return {"rejected": ap.id}
+
+
+@app.post("/api/edit")
+async def api_edit(req: EditRequest, _: None = Depends(require_token)):
+    ap = app.state.approvals.get(req.id)
+    if not ap:
+        raise HTTPException(404, "unknown approval")
+    plan = _plan_or_422(app, req.raw.strip())
+    if len(plan.items) != 1:
+        raise HTTPException(422, "multi-target не поддерживается в одной карточке")
+    item = plan.items[0]
+    if item.action == "auto":
+        # правка человека сделала команду безопасной — исполняем как подтверждённую
+        app.state.approvals.pop(req.id)
+        app.state.journal.append({"event": "approval_edited", "approval_id": ap.id,
+                                  "raw_old": ap.raw, "raw_new": req.raw, "became_auto": True})
+        return await _execute(app, req.raw.strip(), item, approved=True, wait_seconds=15)
+    updated = app.state.approvals.update(req.id, req.raw.strip(), item)
+    app.state.journal.append({"event": "approval_edited", "approval_id": ap.id,
+                              "raw_old": ap.raw, "raw_new": req.raw})
+    return {"edited": updated.id, "action": updated.action, "rewritten": updated.rewritten_masked}
+
+
+@app.post("/api/kill")
+def api_kill(_: None = Depends(require_token)):
+    interrupted = app.state.runner.interrupt()
+    cleared = app.state.approvals.clear()
+    app.state.paused = True
+    app.state.journal.append({"event": "kill", "interrupted": interrupted, "cleared": cleared})
+    return {"paused": True, "interrupted": interrupted, "cleared": cleared}
+
+
+@app.post("/api/resume")
+def api_resume(_: None = Depends(require_token)):
+    app.state.paused = False
+    app.state.journal.append({"event": "resume"})
+    return {"paused": False}
+
+
+@app.get("/api/term")
+async def api_term(request: Request, since: int = -1, _: None = Depends(require_token)):
+    """SSE сырого VT-потока. since=-1 → хвост 4КБ; далее Last-Event-ID → delta.
+    Поток ротируется каждые ROTATE_SEC: bounded-коннект, shutdown ждёт ≤ ROTATE_SEC."""
+    ROTATE_SEC = 25.0
+    async def gen():
+        raw = app.state.session.raw
+        last_id = request.headers.get("last-event-id")
+        if last_id is not None:
+            try:
+                pos = int(last_id)
+            except ValueError:
+                pos = max(0, len(raw) - 4096)
+        else:
+            pos = max(0, len(raw) - 4096) if since < 0 else max(since, 0)
+
+        if since < 0 and last_id is None:
+            # начальный хвост: выровнять начало на границу строки,
+            # чтобы не резать VT-последовательность посередине
+            txt, end = raw.since_pair(pos)
+            nl = txt.find("\n")
+            if nl > 0:
+                pos += nl + 1
+
+        deadline = time.monotonic() + ROTATE_SEC
+        last_beat = time.monotonic()
+        while True:
+            if await request.is_disconnected():
+                return
+            chunk, end = raw.since_pair(pos)     # атомарно: текст + позиция конца
+            if end > pos:
+                pos = end
+                last_beat = time.monotonic()
+                yield f"id: {pos}\ndata: {json.dumps({'d': chunk})}\n\n"
+            elif time.monotonic() - last_beat > 15:
+                yield ": ping\n\n"
+                last_beat = time.monotonic()
+            if time.monotonic() > deadline:
+                return
+            await asyncio.sleep(0.08)
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/exec/{exec_id}")
+def api_exec_get(exec_id: str, _: None = Depends(require_token)):
+    rec = app.state.runner.records.get(exec_id)
+    if not rec:
+        raise HTTPException(404, "unknown exec_id")
+    return rec_view(rec, app.state.vault)
+
+
+@app.get("/api/execs")
+def api_execs(_: None = Depends(require_token)):
+    return [rec_view(r, app.state.vault) for r in app.state.runner.records.values()]
+
+
+@app.post("/api/type")
+def api_type(req: TypeRequest, _: None = Depends(require_token)):
+    if req.text:
+        app.state.runner.type_text(req.text, req.submit)
+    return {"ok": True}
+
+
+@app.post("/api/interrupt")
+def api_interrupt(_: None = Depends(require_token)):
+    return {"interrupted": app.state.runner.interrupt()}
+
+
+@app.get("/api/screen")
+def api_screen(lines: int = 30, _: None = Depends(require_token)):
+    return {"lines": app.state.session.tail_lines(min(max(lines, 1), 200))}
+
+    
+@app.post("/api/file")
+def api_file(req: FileRequest, _: None = Depends(require_token)):
+    """Курьерская доставка файла (MVP: только local). Всегда confirm_id."""
+    if app.state.paused:
+        raise HTTPException(429, "paused (kill switch) — /api/resume")
+    if req.target != "local":
+        raise HTTPException(422, "доставка на ssh-цели — этап 4")
+    p = req.path.strip().strip('"')
+    if _BAD_PATH_CHARS.intersection(p) or not _ABS_PATH_RE.match(p):
+        raise HTTPException(422, "нужен абсолютный путь без спецсимволов")
+    if Path(p).is_dir():
+        raise HTTPException(422, "путь указывает на существующий каталог")
+    existed = Path(p).exists()
+    sha = hashlib.sha256(req.content.encode("utf-8")).hexdigest()
+    ap = app.state.approvals.add(
+        raw=f"@file {p}", item=None, kind="file",
+        rewritten_masked=(f"{p}\n{len(req.content)} символов · sha256 {sha[:12]}…\n"
+                          + ("ПЕРЕЗАПИСЬ — бэкап будет создан" if existed else "новый файл")),
+    )
+    ap.content = req.content
+    ap.meta = {"path": p, "existed": existed, "sha256": sha}
+    app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
+                              "kind": "file", "raw": f"@file {p}", "target": "local",
+                              "tier": "write", "action": "confirm_id"})
+    return {"status": "awaiting_approval", "approval_id": ap.id, "code": ap.code,
+            "path": p, "existed": existed}    
+
+
+# ВАЖНО: catch-all mount обязан быть ПОСЛЕДНИМ маршрутом в файле —
+# всё, что зарегистрировано после него, никогда не получит запрос
+app.mount("/", StaticFiles(directory=ROOT / "server" / "ui" / "static", html=True), name="static")
+
+
+if __name__ == "__main__":
+    cfg = load_config()
+    uvicorn.run(app, host=cfg["server"]["host"], port=cfg["server"]["port"])

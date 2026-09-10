@@ -1,0 +1,311 @@
+/* agent-bridge panel — v7
+   Изменения v7: rows 30 (=pty), resize по /api/state, карточки @file,
+   буфер ввода карточек + восстановление фокуса, 403-стоп стрима. */
+console.log("[bridge] app.js v7");
+
+const $ = (s) => document.querySelector(s);
+let token = "";
+try { token = localStorage.getItem("bridge_token") || ""; } catch {}
+let term = null;
+let streaming = false;
+
+// ---------- API ----------
+async function api(method, path, body) {
+  const opts = { method, headers: { "X-Bridge-Token": token } };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  let data = null;
+  try { data = await r.json(); } catch {}
+  return { status: r.status, ok: r.ok, data };
+}
+
+// ---------- токен ----------
+function showToken() {
+  const ov = $("#token-overlay");
+  ov.classList.remove("hidden");
+  ov.style.display = "flex";
+  $("#token-input").focus();
+}
+function hideToken() {
+  const ov = $("#token-overlay");
+  ov.classList.add("hidden");
+  ov.style.display = "none";
+}
+
+async function saveToken() {
+  const v = $("#token-input").value.trim();
+  const err = $("#token-err");
+  if (!v) { err.textContent = "введи токен"; err.classList.remove("hidden"); return; }
+  try {
+    const r = await fetch("/api/health", { headers: { "X-Bridge-Token": v } });
+    if (!r.ok) { err.textContent = "токен не принят (HTTP " + r.status + ")"; err.classList.remove("hidden"); return; }
+  } catch (e) {
+    err.textContent = "сервер недоступен: " + e; err.classList.remove("hidden"); return;
+  }
+  token = v;
+  try { localStorage.setItem("bridge_token", token); } catch {}
+  console.log("[bridge] токен принят, закрываю модалку");
+  hideToken();
+  startStream();
+  pollState();
+}
+ $("#token-save").onclick = saveToken;
+ $("#token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
+
+// ---------- терминал ----------
+function initTerm() {
+  if (typeof Terminal === "undefined") {
+    const pre = document.createElement("pre");
+    pre.id = "term-fallback";
+    $("#terminal").appendChild(pre);
+    term = { write: (d) => { pre.textContent = (pre.textContent + d).slice(-20000); pre.scrollTop = pre.scrollHeight; } };
+    return;
+  }
+  term = new Terminal({
+    cols: 110, rows: 30,   // ОБЯЗАНО совпадать с pty (config/app.yaml), иначе курсор уезжает
+    fontFamily: "Consolas, monospace", fontSize: 13,
+    theme: { background: "#0c0c0c" }, cursorBlink: true,
+  });
+  term.open($("#terminal"));
+  let buf = "", t = null;
+  term.onData((d) => {
+    buf += d;
+    clearTimeout(t);
+    t = setTimeout(async () => { const c = buf; buf = ""; await api("POST", "/api/type", { text: c, submit: false }); }, 25);
+  });
+}
+
+let lastTermId = null;
+
+function startStream() {
+  if (streaming) return;
+  streaming = true;
+  streamTerm();
+}
+
+async function streamTerm() {
+  const q = lastTermId != null ? `?since=${lastTermId}` : "?since=-1";
+  let resp;
+  try { resp = await fetch("/api/term" + q, { headers: { "X-Bridge-Token": token } }); }
+  catch { setTimeout(streamTerm, 1500); return; }
+  if (resp.status === 403) { streaming = false; return; }   // токен протух — модалка возьмёт управление
+  if (!resp.ok || !resp.body) { setTimeout(streamTerm, 1500); return; }
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  let acc = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    acc += dec.decode(value, { stream: true });
+    let i;
+    while ((i = acc.indexOf("\n\n")) >= 0) {
+      const frame = acc.slice(0, i); acc = acc.slice(i + 2);
+      let id = null, data = null;
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("id: ")) id = line.slice(4);
+        else if (line.startsWith("data: ")) data = line.slice(6);
+      }
+      if (id !== null) lastTermId = parseInt(id, 10);
+      if (data) { try { const ev = JSON.parse(data); if (ev.d) term.write(ev.d); } catch {} }
+    }
+  }
+  setTimeout(streamTerm, 500);   // ротация/обрыв → реконнект с дельтой
+}
+
+// ---------- состояние ----------
+function badge(el, text, cls) { el.textContent = text; el.className = "badge " + cls; }
+function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
+
+let pendingSig = "";
+const typedBuf = {};   // approval_id -> {typed, editedRaw} — переживает перерисовки
+
+function updateAges(box) {
+  const now = Date.now() / 1000;
+  box.querySelectorAll(".approval").forEach((el) => {
+    const c = parseFloat(el.dataset.created);
+    const ageEl = el.querySelector(".age");
+    if (ageEl && !isNaN(c)) ageEl.textContent = Math.max(0, Math.round(now - c)) + "с";
+  });
+}
+
+async function pollState() {
+  const st = await api("GET", "/api/state");
+  if (st.status === 403) { token = ""; showToken(); return; }
+  if (!st.ok) return;
+  const d = st.data;
+  // синхрон размеров терминала с pty
+  if (d.term && term && term.resize && (term.cols !== d.term.cols || term.rows !== d.term.rows)) {
+    term.resize(d.term.cols, d.term.rows);
+  }
+  badge($("#b-shell"), "shell " + (d.health.shell_alive ? "жив" : "УМЕР"), d.health.shell_alive ? "ok" : "err");
+  badge($("#b-ready"), d.health.ready ? "ready" : "init…", d.health.ready ? "ok" : "warn");
+  badge($("#b-busy"), d.health.busy ? ("занят " + d.health.current) : "свободен", d.health.busy ? "warn" : "ok");
+  const br = d.breaker;
+  badge($("#b-breaker"), `CB ${br.consecutive}/${br.max_consecutive}`, br.tripped ? "err" : "ok");
+  $("#b-paused").classList.toggle("hidden", !d.paused);
+  $("#btn-resume").classList.toggle("hidden", !d.paused);
+  renderPending(d.pending);
+  renderRecent(d.recent);
+}
+
+function renderPending(list) {
+  const box = $("#approvals");
+  $("#pending-count").textContent = list.length ? `(${list.length})` : "";
+  const sig = JSON.stringify(list);
+  if (sig === pendingSig) { updateAges(box); return; }   // без rebuild — фокус жив
+
+  // сохранить, кто и что редактировал (фокус + каретка)
+  const act = document.activeElement;
+  const actCard = act && act.closest && act.closest(".approval");
+  const saved = actCard ? {
+    id: actCard.dataset.aprId,
+    isTextarea: act.tagName === "TEXTAREA",
+    value: act.value,
+    caret: act.selectionStart,
+  } : null;
+
+  pendingSig = sig;
+  box.innerHTML = "";
+  if (!list.length) { box.innerHTML = '<div class="empty">пусто</div>'; return; }
+
+  for (const p of list) {
+    const buf = typedBuf[p.id] || {};
+    const age = Math.max(0, Math.round(Date.now() / 1000 - p.created));
+    const isFile = p.kind === "file";
+    const editBlock = isFile ? "" :
+      '<div class="edit-area hidden"><textarea rows="3"></textarea><button class="do-save">Сохранить план</button></div>';
+    const card = document.createElement("div");
+    card.className = "approval " + p.action;
+    card.dataset.aprId = p.id;
+    card.dataset.created = p.created;
+    card.innerHTML = `
+      <div class="row">
+        <span class="target">@${esc(p.target)}</span>
+        <span class="badge act-${esc(p.action)}">${esc(p.action)}</span>
+        <span class="badge tier-${esc(p.tier)}">${esc(p.tier)}</span>
+        ${isFile ? '<span class="badge">файл</span>' : ""}
+        ${p.edited ? '<span class="badge">правлена</span>' : ""}
+        <span class="age">${age}с</span>
+      </div>
+      <div class="code-line">код: <span class="code">${esc(p.code)}</span></div>
+      <pre class="cmd">${esc(p.raw)}</pre>
+      <pre class="rewritten">${esc(p.rewritten)}</pre>
+      <div class="rule">${esc(p.rule)}</div>
+      <div class="row buttons">
+        ${p.action === "confirm_id" ? '<input class="typed" maxlength="6" placeholder="код">' : ""}
+        <button class="primary do-approve">✓ Выполнить</button>
+        ${isFile ? "" : '<button class="do-edit">✎ Править</button>'}
+        <button class="danger do-reject">✗ Отклонить</button>
+      </div>
+      ${editBlock}
+      <div class="msg"></div>`;
+
+    const typedEl = card.querySelector("input.typed");
+    const taEl = card.querySelector(".edit-area textarea");
+    if (typedEl) {
+      typedEl.value = buf.typed || "";
+      typedEl.addEventListener("input", (e) => {
+        typedBuf[p.id] = { ...(typedBuf[p.id] || {}), typed: e.target.value };
+      });
+    }
+    if (taEl && buf.editedRaw) taEl.value = buf.editedRaw;
+    card.querySelector(".do-approve").onclick = async () => {
+      const typed = typedEl ? typedEl.value : null;
+      const r = await api("POST", "/api/approve", { id: p.id, typed, wait_seconds: 20 });
+      if (r.ok && isFile) {
+        // результат — в постоянное поле файловой карточки, не в умирающую карточку
+        $("#file-msg").textContent = "✓ записан: " + r.data.written +
+          " (" + r.data.bytes + " B" + (r.data.backup ? ", бэкап " + r.data.backup : "") + ")";
+      } else {
+        card.querySelector(".msg").textContent =
+          r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
+      }
+      if (r.ok) delete typedBuf[p.id];
+      pollState();
+    };
+    card.querySelector(".do-reject").onclick = async () => {
+      await api("POST", "/api/reject", { id: p.id });
+      delete typedBuf[p.id];
+      pollState();
+    };
+    const eBtn = card.querySelector(".do-edit");
+    if (eBtn) eBtn.onclick = () => {
+      const ea = card.querySelector(".edit-area");
+      ea.classList.toggle("hidden");
+      taEl.value = taEl.value || p.raw;
+    };
+    const sBtn = card.querySelector(".do-save");
+    if (sBtn) sBtn.onclick = async () => {
+      const raw = taEl.value;
+      typedBuf[p.id] = { ...(typedBuf[p.id] || {}), editedRaw: raw };
+      const r = await api("POST", "/api/edit", { id: p.id, raw });
+      card.querySelector(".msg").textContent = r.ok ? "план обновлён" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
+      pollState();
+    };
+    box.appendChild(card);
+  }
+
+  // вернуть фокус и каретку
+  if (saved) {
+    const card = box.querySelector(`.approval[data-apr-id="${saved.id}"]`);
+    const el = card && (saved.isTextarea ? card.querySelector(".edit-area textarea") : card.querySelector("input.typed"));
+    if (el) {
+      el.focus();
+      try { el.setSelectionRange(saved.caret, saved.caret); } catch {}
+    }
+  }
+}
+
+function renderRecent(list) {
+  $("#recent").innerHTML = list.map((r) =>
+    `<div class="recent"><span class="st ${esc(r.state)}">${esc(r.state)}</span> <span class="rc">${r.exit_code ?? "-"}</span> <code>${esc(r.command)}</code></div>`
+  ).join("") || '<div class="empty">пусто</div>';
+}
+
+// ---------- форма команды ----------
+let plannedRaw = null;
+ $("#btn-plan").onclick = async () => {
+  const raw = $("#raw-input").value.trim();
+  const r = await api("POST", "/api/plan", { raw });
+  const v = $("#plan-view");
+  v.classList.remove("hidden");
+  if (!r.ok) { v.innerHTML = `<div class="issues">${esc(JSON.stringify(r.data))}</div>`; $("#btn-send").classList.add("hidden"); return; }
+  plannedRaw = raw;
+  v.innerHTML = r.data.items.map((i) =>
+    `<div class="plan-item"><b>@${esc(i.target)}</b> <span class="badge act-${esc(i.action)}">${esc(i.tier)}→${esc(i.action)}</span><pre>${esc(i.rewritten)}</pre><span class="rule">${esc(i.rule)}</span></div>`
+  ).join("") + (r.data.issues.length ? `<div class="issues">${esc(JSON.stringify(r.data.issues))}</div>` : "");
+  $("#btn-send").classList.toggle("hidden", !!r.data.issues.length || r.data.items.length !== 1);
+};
+ $("#btn-send").onclick = async () => {
+  const r = await api("POST", "/api/exec", { raw: plannedRaw, wait_seconds: 15 });
+  $("#plan-view").innerHTML += `<div class="msg">${r.ok ? esc(JSON.stringify(r.data)) : "HTTP " + r.status + ": " + esc(JSON.stringify(r.data))}</div>`;
+  pollState();
+};
+
+// ---------- доставка файла ----------
+ $("#btn-file").onclick = async () => {
+  const path = $("#file-path").value.trim();
+  const content = $("#file-content").value;
+  $("#file-msg").textContent = "…";
+  const r = await api("POST", "/api/file", { target: "local", path, content });
+  $("#file-msg").textContent = r.ok ? "ждёт подтверждения → карточка справа"
+                                    : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
+  pollState();
+};
+
+// ---------- kill / resume ----------
+ $("#btn-kill").onclick = async () => {
+  if (!confirm("STOP: прервать команду, очистить очередь, поставить мост на паузу?")) return;
+  await api("POST", "/api/kill");
+  pollState();
+};
+ $("#btn-resume").onclick = async () => { await api("POST", "/api/resume"); pollState(); };
+
+// ---------- старт ----------
+initTerm();
+if (token) startStream();
+pollState();
+setInterval(pollState, 1000);

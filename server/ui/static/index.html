@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>agent-bridge</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/vendor/xterm.css">
+<link rel="stylesheet" href="/style.css?v=7">
+</head>
+<body>
+<header>
+  <div class="brand">agent-bridge</div>
+  <span id="ver" class="badge">v7</span>
+  <span id="b-shell" class="badge">shell ?</span>
+  <span id="b-ready" class="badge">ready ?</span>
+  <span id="b-busy" class="badge">свободен</span>
+  <span id="b-breaker" class="badge">CB 0/10</span>
+  <span id="b-paused" class="badge err hidden">PAUSED</span>
+  <div class="spacer"></div>
+  <button id="btn-resume" class="primary hidden">▶ Продолжить</button>
+  <button id="btn-kill" class="danger">⛔ STOP</button>
+</header>
+<main>
+  <section id="left">
+    <div id="terminal"></div>
+    <div class="hint">Печатайте прямо в терминале — ввод уходит в живую сессию (пароли, y/n, свои команды)</div>
+  </section>
+  <section id="right">
+    <div class="card">
+      <h3>Команда (raw)</h3>
+      <input id="raw-input" placeholder="@vps1 ufw status verbose">
+      <div class="row">
+        <button id="btn-plan">План</button>
+        <button id="btn-send" class="primary hidden">Отправить</button>
+      </div>
+      <div id="plan-view" class="hidden"></div>
+    </div>
+
+    <div class="card">
+      <h3>Доставка файла (@file)</h3>
+      <input id="file-path" placeholder="C:\path\to\file.txt">
+      <textarea id="file-content" rows="8" placeholder="содержимое файла целиком; {{секреты}} резолвятся при записи"></textarea>
+      <div class="row">
+        <button id="btn-file" class="primary">Отправить файл</button>
+        <span id="file-msg" class="msg"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Подтверждения <span id="pending-count" class="dim"></span></h3>
+      <div id="approvals"><div class="empty">пусто</div></div>
+    </div>
+
+    <div class="card">
+      <h3>Последние</h3>
+      <div id="recent"></div>
+    </div>
+  </section>
+</main>
+<div id="token-overlay" class="overlay hidden">
+  <div class="modal">
+    <h3>Токен моста</h3>
+    <input id="token-input" placeholder="dev-token-1">
+    <div id="token-err" class="err-text hidden"></div>
+    <button id="token-save" class="primary">OK</button>
+  </div>
+</div>
+<script src="/vendor/xterm.js"></script>
+<script src="/app.js?v=7"></script>
+</body>
+</html>

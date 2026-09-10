@@ -1,0 +1,22 @@
+server:
+  host: 127.0.0.1
+  port: 8765
+
+auth:
+  header: X-Bridge-Token
+  token: dev-token-1        # в проде убрать из git / сгенерировать при старте
+
+terminal:
+  shell: auto               # auto → pwsh, fallback powershell
+  cols: 110
+  rows: 30
+  cwd: null                 # рабочая директория сессии
+  ready_timeout: 15         # сек, ожидание __BRIDGE_READY__
+  quiet_timeout: 3.0        # тишина → проверка NEEDS_INPUT
+  hard_timeout: 900         # сек, абсолютный предел команды
+
+output:
+  tail_lines: 40
+
+paths:
+  log_dir: logs
