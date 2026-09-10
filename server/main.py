@@ -29,6 +29,8 @@ from server.state.runner import TERMINAL_STATES, ExecRunner
 from server.state.store import ApprovalStore
 from server.terminal.session import TerminalSession
 
+from collections import OrderedDict
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -470,6 +472,132 @@ def api_file(req: FileRequest, _: None = Depends(require_token)):
             "path": p, "existed": existed}    
 
 
+class ExtCommandRequest(BaseModel):
+    raw: str = Field(min_length=1, max_length=8000)
+    msg_hash: str = Field(min_length=1, max_length=64)
+    url: str = Field(default="", max_length=500)
+    adapter: str = Field(default="zai", max_length=32)
+
+_ext_seen: "OrderedDict[str, None]" = OrderedDict()   # LRU-дедуп сообщений чата
+
+
+@app.post("/ext/command")
+def ext_command(req: ExtCommandRequest, request: Request, _: None = Depends(require_token)):
+    """MVP read-only: команда из чата → план в ЖУРНАЛ. Не исполняется никогда.
+    Отчёт возвращается текстом — расширение вставит его в поле ввода чата."""
+    origin = request.headers.get("origin", "")
+    if not origin.startswith("chrome-extension://"):
+        raise HTTPException(403, f"bad origin: {origin or 'none'}")
+
+    if req.msg_hash in _ext_seen:
+        return {"ok": True, "duplicate": True}
+    _ext_seen[req.msg_hash] = None
+    while len(_ext_seen) > 200:
+        _ext_seen.popitem(last=False)
+
+    plan = app.state.pipeline.plan(req.raw.strip())
+    issues = [{"code": i.code, "message": i.message} for i in plan.issues]
+    item = plan.items[0] if plan.items else None
+    app.state.journal.append({
+        "event": "ext_command", "adapter": req.adapter, "raw": req.raw,
+        "msg_hash": req.msg_hash, "url": req.url,
+        "target": item.target_name if item else None,
+        "tier": item.tier if item else None,
+        "action": item.action if item else None,
+        "issues": issues,
+    })
+    if issues:
+        reply = "[bridge] ✗ отклонено валидатором: " + \
+                "; ".join(f"{i['code']}: {i['message']}" for i in issues)
+    elif item:
+        reply = (f"[bridge] план принят (НЕ исполнен): @{item.target_name} "
+                 f"{item.tier}→{item.action} · {item.rule}. "
+                 f"Исполнение — в панели: форма или карточка.")
+    else:
+        reply = "[bridge] план пуст — цель не распознана"
+    return {"ok": True, "duplicate": False, "reply_text": reply}
+
+    
+class ExtExecRequest(ExtCommandRequest):
+    wait_seconds: int = Field(default=25, ge=0, le=60)
+
+
+@app.post("/ext/exec")
+async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(require_token)):
+    """Команда из чата → полный цикл. auto → исполнение + отчёт с выводом.
+    confirm/confirm_id → карточка в панели (reply-статус). CB для ext-канала строже."""
+    origin = request.headers.get("origin", "")
+    if not origin.startswith("chrome-extension://"):
+        raise HTTPException(403, f"bad origin: {origin or 'none'}")
+    if app.state.paused:
+        return {"ok": False, "reply_text": "[bridge] ⏸ пауза (kill switch) — включи в панели /api/resume"}
+
+    if req.msg_hash in _ext_seen:
+        return {"ok": True, "duplicate": True}
+    _ext_seen[req.msg_hash] = None
+    while len(_ext_seen) > 200:
+        _ext_seen.popitem(last=False)
+
+    raw = req.raw.strip()
+    plan = app.state.pipeline.plan(raw)
+    issues = [{"code": i.code, "message": i.message} for i in plan.issues]
+    if issues or len(plan.items) != 1:
+        reason = "; ".join(f"{i['code']}: {i['message']}" for i in issues) or \
+                 "multi-target/@all — очередь пока только в панели"
+        app.state.journal.append({"event": "ext_command", "adapter": req.adapter,
+                                  "raw": raw, "msg_hash": req.msg_hash,
+                                  "url": req.url, "rejected": reason})
+        return {"ok": False, "reply_text": f"[bridge] ✗ отклонено: {reason}"}
+
+    item = plan.items[0]
+    br = app.state.pipeline.breaker
+    tripped = br.tripped()
+
+    if item.action == "auto" and not tripped:
+        app.state.journal.append({"event": "ext_command", "adapter": req.adapter,
+                                  "raw": raw, "msg_hash": req.msg_hash, "url": req.url,
+                                  "target": item.target_name, "tier": item.tier,
+                                  "action": "auto", "executed": True})
+        runner: ExecRunner = app.state.runner
+        if runner.busy():
+            return {"ok": False, "reply_text": f"[bridge] терминал занят ({runner.current_id}) — повтори позже"}
+        vault: SecretVault = app.state.vault
+        command = vault.resolve(item.rewritten)   # SecretError невозможен: план уже прошёл check()
+        exec_id = runner.start(command)
+        br.record("auto", False)
+        rec = await _wait_terminal(runner, exec_id, req.wait_seconds)
+        view = rec_view(rec, vault)
+        tail = (view["output_tail"] or "(нет вывода)").strip()
+        if len(tail) > 1500:
+            tail = tail[:700] + "\n…\n" + tail[-700:]
+        reply = (f"[bridge] @{item.target_name} ❯ {plan.command}\n"            
+                 f"exit {view['exit_code']}\n─\n{tail}")
+        return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
+
+    # не-auto или CB-трип: карточка в панели, отчёт в чат
+    tripped_txt = f" (circuit breaker: {tripped})" if tripped else ""
+    ap = app.state.approvals.add(raw, item)
+    app.state.journal.append({"event": "ext_command", "adapter": req.adapter,
+                              "raw": raw, "msg_hash": req.msg_hash, "url": req.url,
+                              "target": item.target_name, "tier": item.tier,
+                              "action": item.action, "approval_id": ap.id})
+    return {"ok": True, "executed": False, "approval_id": ap.id,
+            "reply_text": (f"[bridge] @{item.target_name} {item.tier}→{item.action}{tripped_txt} — "
+                           f"ждёт подтверждения в панели (карточка, код {ap.code}). "
+                           f"После approve отчёт прийдёт следующим сообщением.")}
+
+
+async def _wait_terminal(runner, exec_id: str, wait_seconds: int):
+    import asyncio as _aio
+    from server.state.runner import TERMINAL_STATES
+    deadline = _aio.get_event_loop().time() + wait_seconds
+    while _aio.get_event_loop().time() < deadline:
+        if runner.records[exec_id].state in TERMINAL_STATES:
+            break
+        await _aio.sleep(0.2)
+    return runner.records[exec_id]    
+
+
 # ВАЖНО: catch-all mount обязан быть ПОСЛЕДНИМ маршрутом в файле —
 # всё, что зарегистрировано после него, никогда не получит запрос
 app.mount("/", StaticFiles(directory=ROOT / "server" / "ui" / "static", html=True), name="static")
@@ -477,4 +605,7 @@ app.mount("/", StaticFiles(directory=ROOT / "server" / "ui" / "static", html=Tru
 
 if __name__ == "__main__":
     cfg = load_config()
-    uvicorn.run(app, host=cfg["server"]["host"], port=cfg["server"]["port"])
+    try:
+        uvicorn.run(app, host=cfg["server"]["host"], port=cfg["server"]["port"])
+    except KeyboardInterrupt:
+        pass

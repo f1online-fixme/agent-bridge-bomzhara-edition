@@ -56,12 +56,14 @@ def mask_markers(text: str) -> str:
 
 
 def build_wrapped(command: str, nonce: str) -> str:
-    cmd = command.strip().replace("'", "''")  # удвоение одинарных кавычек
+    cmd = command.strip().replace("'", "''")
     return (
         "$LASTEXITCODE = $null; "
+        "$__eap = $ErrorActionPreference; $ErrorActionPreference = 'Stop'; "
         "$__bridge_ok = $true; "
         f"try {{ Invoke-Expression -Command '{cmd}' }} "
         "catch { $__bridge_ok = $false; Write-Output ('ERR: ' + $_.Exception.Message) }; "
+        "$ErrorActionPreference = $__eap; "
         "$rc = if (-not $__bridge_ok) { 1 } "
         "elseif ($LASTEXITCODE -is [int]) { $LASTEXITCODE } "
         "elseif ($?) { 0 } else { 1 }; "

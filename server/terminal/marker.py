@@ -83,7 +83,7 @@ def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str
         # 2) структурные куски обёртки — страховка (вызовы без nonce, хвосты)
         if flat == "$LASTEXITCODE=$null":
             continue
-        if "__bridge_ok" in flat:
+        if "__bridge_ok" in flat or "__eap" in flat:
             continue
         if flat.startswith("$rc=if") and "__RDY_" in flat:
             continue

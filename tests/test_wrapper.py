@@ -42,4 +42,9 @@ def test_embedded_marker_ignored():
     
 def test_single_quotes_escaped():
     w = build_wrapped("Write-Output 'hi'", "0123456789abcdef")
-    assert "''hi''" in w    
+    assert "''hi''" in w
+
+    
+def test_eap_stop_present():
+    w = build_wrapped("Get-Date", "0123456789abcdef")
+    assert "ErrorActionPreference = 'Stop'" in w    
