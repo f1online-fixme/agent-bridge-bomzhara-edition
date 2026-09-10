@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+import secrets
 from dataclasses import dataclass, field
 
 
@@ -38,7 +39,7 @@ class ApprovalStore:
             rewritten_masked: str | None = None) -> Pending:
         p = Pending(
             id=f"apr_{uuid.uuid4().hex[:10]}",
-            code=uuid.uuid4().hex[:6],
+            code=f"{secrets.randbelow(10000):04d}",            
             raw=raw,
             item=item,
             rewritten_masked=rewritten_masked if rewritten_masked is not None

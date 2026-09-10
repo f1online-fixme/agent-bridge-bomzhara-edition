@@ -1,3 +1,4 @@
+# agent-bridge dependencies (этап 5.2: доставка файлов из чата через буфер)
 fastapi>=0.110
 uvicorn[standard]>=0.29
 pyte>=0.8.1

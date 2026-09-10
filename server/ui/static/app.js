@@ -296,6 +296,20 @@ let plannedRaw = null;
   pollState();
 };
 
+ $("#btn-clip").onclick = async () => {
+  const msg = $("#file-msg");
+  try {
+    const text = await navigator.clipboard.readText();
+    const m = text.match(/^@file[ \t]+(.+)[\r\n]+([\s\S]*)$/);
+    if (!m) { msg.textContent = "в буфере нет @file-блока"; return; }
+    $("#file-path").value = m[1].trim();
+    $("#file-content").value = m[2];
+    msg.textContent = "из буфера: " + m[1].trim() + " — проверь и жми «Отправить файл»";
+  } catch (e) {
+    msg.textContent = "буфер недоступен: " + e.message + " (кликни по странице и повтори)";
+  }
+};
+
 // ---------- kill / resume ----------
  $("#btn-kill").onclick = async () => {
   if (!confirm("STOP: прервать команду, очистить очередь, поставить мост на паузу?")) return;

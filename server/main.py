@@ -322,6 +322,12 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
                               "raw": ap.raw, "edited": ap.edited})
     return await _execute(app, ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
 
+    res = {"written": str(dest), "backup": str(backup) if backup else None,
+           "bytes": len(resolved.encode("utf-8"))}
+    app.state.bus.publish("file_done", path=str(dest), backup=res["backup"],
+                          bytes=res["bytes"], sha256=ap.meta.get("sha256"))
+    return res        
+
 
 @app.post("/api/reject")
 def api_reject(req: RejectRequest, _: None = Depends(require_token)):
@@ -596,6 +602,40 @@ async def _wait_terminal(runner, exec_id: str, wait_seconds: int):
             break
         await _aio.sleep(0.2)
     return runner.records[exec_id]    
+
+
+class ExtFileRequest(BaseModel):
+    path: str = Field(min_length=3, max_length=500)
+    content: str = Field(max_length=2_000_000)
+    url: str = Field(default="", max_length=500)
+
+
+@app.post("/ext/file")
+def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_token)):
+    """Доставка файла из чата → карточка (как панельный @file, source=ext)."""
+    origin = request.headers.get("origin", "")
+    if not origin.startswith("chrome-extension://"):
+        raise HTTPException(403, f"bad origin: {origin or 'none'}")
+    if app.state.paused:
+        return {"ok": False, "reply_text": "[bridge] ⏸ пауза — resume в панели"}
+    p = req.path.strip().strip('"')
+    if _BAD_PATH_CHARS.intersection(p) or not _ABS_PATH_RE.match(p):
+        return {"ok": False, "reply_text": f"[bridge] ✗ плохой путь: {p}"}
+    if Path(p).is_dir():
+        return {"ok": False, "reply_text": f"[bridge] ✗ путь — каталог: {p}"}
+    existed = Path(p).exists()
+    sha = hashlib.sha256(req.content.encode("utf-8")).hexdigest()
+    ap = app.state.approvals.add(
+        raw=f"@file {p}", item=None, kind="file",
+        rewritten_masked=(f"{p}\n{len(req.content)} символов · sha256 {sha[:12]}…\n"
+                          + ("ПЕРЕЗАПИСЬ (бэкап будет создан)" if existed else "новый файл")),
+    )
+    ap.content = req.content
+    ap.meta = {"path": p, "existed": existed, "sha256": sha}
+    app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
+                              "kind": "file", "raw": f"@file {p}", "target": "local",
+                              "tier": "write", "action": "confirm_id", "source": "ext"})
+    return {"ok": True, "approval_id": ap.id, "code": ap.code, "path": p, "existed": existed}    
 
 
 # ВАЖНО: catch-all mount обязан быть ПОСЛЕДНИМ маршрутом в файле —
