@@ -1,8 +1,7 @@
 {
   "manifest_version": 3,
   "name": "agent-bridge chat adapter",
-  "version": "0.1.0",
-  "description": "Мост: chat.z.ai → agent-bridge (MVP, read-only)",
+  "version": "0.4.0",
   "permissions": ["storage"],
   "host_permissions": ["https://chat.z.ai/*", "http://127.0.0.1:8765/*"],
   "background": { "service_worker": "background.js" },

@@ -1,7 +1,7 @@
 /* agent-bridge panel — v7
    Изменения v7: rows 30 (=pty), resize по /api/state, карточки @file,
    буфер ввода карточек + восстановление фокуса, 403-стоп стрима. */
-console.log("[bridge] app.js v7");
+console.log("[bridge] app.js v12");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -149,6 +149,13 @@ async function pollState() {
   $("#btn-resume").classList.toggle("hidden", !d.paused);
   renderPending(d.pending);
   renderRecent(d.recent);
+  const ad = (d.adapters && d.adapters.zai) || null;
+  const ab = $("#b-adapter");
+  if (ab) {
+    if (!ad) badge(ab, "адаптер: нет сигнала", "warn");
+    else badge(ab, ad.selectors_ok ? "адаптер zai: OK" : "адаптер zai: СЛОМАН",
+               ad.selectors_ok ? "ok" : "err");
+  }
 }
 
 function renderPending(list) {
@@ -195,7 +202,7 @@ function renderPending(list) {
       <pre class="rewritten">${esc(p.rewritten)}</pre>
       <div class="rule">${esc(p.rule)}</div>
       <div class="row buttons">
-        ${p.action === "confirm_id" ? '<input class="typed" maxlength="6" placeholder="код">' : ""}
+        ${p.action === "confirm_id" ? '<input class="typed" maxlength="4" placeholder="пин">' : ""}
         <button class="primary do-approve">✓ Выполнить</button>
         ${isFile ? "" : '<button class="do-edit">✎ Править</button>'}
         <button class="danger do-reject">✗ Отклонить</button>

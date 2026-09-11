@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import threading
 import os
 import secrets
 import shutil
@@ -119,12 +120,91 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="agent-bridge", version="0.3.0", lifespan=lifespan)
 
+from fastapi.middleware.cors import CORSMiddleware
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://chat.z.ai"],
+    allow_methods=["GET"],
+    allow_headers=["X-Bridge-Token"],
+)
 
 def require_token(request: Request) -> None:
     cfg = request.app.state.cfg
     hdr = request.headers.get(cfg["auth"]["header"], "")
     if not hmac.compare_digest(str(hdr), str(cfg["auth"]["token"])):
         raise HTTPException(403, "bad token")
+
+
+# ---------- push-шина для расширения (этап 5.1) ----------
+class EventBus:
+    """Outbox событий для /ext/events (SSE). События нумеруются глобально,
+    подписчики читают со своей позиции (Last-Event-ID)."""
+    def __init__(self, capacity: int = 500):
+        self._events: list[tuple[int, dict]] = []
+        self._next_id = 1
+        self._lock = threading.Lock()
+        self._capacity = capacity
+        self._event = threading.Event()
+
+    def publish(self, kind: str, **data) -> int:
+        with self._lock:
+            eid = self._next_id
+            self._next_id += 1
+            self._events.append((eid, {"id": eid, "kind": kind, **data, "ts": time.time()}))
+            if len(self._events) > self._capacity:
+                self._events = self._events[-self._capacity:]
+        self._event.set()
+        return eid
+
+    def since(self, last_id: int) -> list[dict]:
+        with self._lock:
+            return [e for eid, e in self._events if eid > last_id]
+
+    def wait(self, timeout: float) -> None:
+        self._event.wait(timeout)
+        self._event.clear()
+
+
+app.state.bus = EventBus()
+app.state.adapters: dict[str, dict] = {}
+
+
+class HeartbeatRequest(BaseModel):
+    adapter: str = Field(min_length=1, max_length=32)
+    selectors_ok: bool
+    url: str = Field(default="", max_length=500)
+
+
+@app.post("/ext/heartbeat")
+def ext_heartbeat(req: HeartbeatRequest, _: None = Depends(require_token)):
+    app.state.adapters[req.adapter] = {
+        "selectors_ok": req.selectors_ok, "url": req.url, "ts": time.time()}
+    return {"ok": True}
+
+
+@app.get("/ext/events")
+async def ext_events(request: Request, since: int = 0, _: None = Depends(require_token)):
+    """SSE-канал событий моста для offscreen-документа расширения."""
+    ROTATE_SEC = 25.0
+
+    async def gen():
+        pos = max(0, since)
+        deadline = time.monotonic() + ROTATE_SEC
+        while True:
+            if await request.is_disconnected():
+                return
+            for e in app.state.bus.since(pos):
+                pos = e["id"]
+                yield f"id: {pos}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
+            if time.monotonic() > deadline:
+                return
+            if not app.state.bus.since(pos):
+                app.state.bus.wait(0.3)
+            await asyncio.sleep(0.05)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
 
 
 class ExecRequest(BaseModel):
@@ -234,6 +314,7 @@ def api_state(_: None = Depends(require_token)):
                     "max_consecutive": br.max_consecutive, "max_per_hour": br.max_per_hour,
                     "tripped": br.tripped()},
         "pending": app.state.approvals.view(),
+        "adapters": app.state.adapters,        
         "recent": [rec_view(x, app.state.vault)
                    for x in list(r.records.values())[-15:][::-1]],
     }
@@ -320,8 +401,12 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
     app.state.approvals.pop(req.id)
     app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
                               "raw": ap.raw, "edited": ap.edited})
-    return await _execute(app, ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
-
+    res = await _execute(app, ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
+    app.state.bus.publish("exec_done", source="approve", exec_id=res["id"],
+                          raw=ap.raw, target=ap.item.target_name,
+                          state=res["state"], exit_code=res["exit_code"],
+                          output_tail=res["output_tail"])
+    return res
     res = {"written": str(dest), "backup": str(backup) if backup else None,
            "bytes": len(resolved.encode("utf-8"))}
     app.state.bus.publish("file_done", path=str(dest), backup=res["backup"],
@@ -336,6 +421,7 @@ def api_reject(req: RejectRequest, _: None = Depends(require_token)):
         raise HTTPException(404, "unknown approval")
     app.state.pipeline.breaker.record(ap.action, True)   # решение человека
     app.state.journal.append({"event": "approval_rejected", "approval_id": ap.id, "raw": ap.raw})
+    app.state.bus.publish("rejected", approval_id=ap.id, raw=ap.raw)    
     return {"rejected": ap.id}
 
 
@@ -366,6 +452,7 @@ def api_kill(_: None = Depends(require_token)):
     cleared = app.state.approvals.clear()
     app.state.paused = True
     app.state.journal.append({"event": "kill", "interrupted": interrupted, "cleared": cleared})
+    app.state.bus.publish("killed", interrupted=interrupted, cleared=cleared)    
     return {"paused": True, "interrupted": interrupted, "cleared": cleared}
 
 
@@ -572,6 +659,10 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         exec_id = runner.start(command)
         br.record("auto", False)
         rec = await _wait_terminal(runner, exec_id, req.wait_seconds)
+        app.state.bus.publish("exec_done", source="ext", exec_id=exec_id,
+                              raw=raw, target=item.target_name,
+                              state=rec.state, exit_code=rec.exit_code,
+                              output_tail=rec.output_tail)        
         view = rec_view(rec, vault)
         tail = (view["output_tail"] or "(нет вывода)").strip()
         if len(tail) > 1500:

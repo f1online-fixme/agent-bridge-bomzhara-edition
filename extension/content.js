@@ -1,5 +1,11 @@
-/* v4: команды через /ext/exec, файлы через /ext/file, push, heartbeat. */
-console.log("[bridge-ext] content v4");
+/* v5: push через собственный поллинг /ext/events (fetch из content-мира),
+   команды/файлы — как v4. Offscreen не используется (не поддержан в этом Chrome). */
+console.log("[bridge-ext] content v5");
+
+let BRIDGE_TOKEN = "dev-token-1";   // fallback: основной источник — getToken
+
+// токен достаём через background (storage недоступен из content-мира)
+chrome.runtime.sendMessage({ type: "getToken" }, (r) => { BRIDGE_TOKEN = (r && r.token) || ""; });
 
 function hash(s) {
   let h = 0;
@@ -12,7 +18,7 @@ function lastAssistant() {
 }
 function fillChatInput(text) {
   const ta = document.querySelector("#chat-input");
-  if (!ta) { console.warn("[bridge-ext] #chat-input не найден"); return false; }
+  if (!ta) return false;
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
   setter.call(ta, text);
   ta.dispatchEvent(new Event("input", { bubbles: true }));
@@ -26,7 +32,6 @@ setInterval(() => {
     adapter: "zai", selectors_ok: selectorsOk(), url: location.href } });
 }, 20000);
 
-// парсинг fenced-блоков из текста сообщения (надёжнее DOM-обхода при склейках)
 function extractBlocks(msgEl) {
   const out = [];
   const codes = [...msgEl.querySelectorAll("code")]
@@ -37,14 +42,11 @@ function extractBlocks(msgEl) {
     if (/^@[a-z0-9_]+(\s|$)/.test(body) && !body.includes("\n"))
       out.push({ lang: "cmd", body });
   }
-  // FALLBACK: блоки отрендерены не <code> — берём однострочные @-команды из текста
-  // FALLBACK: блоки отрендерены не <code> — берём однострочные @-команды из текста
   if (!out.length) {
     for (const ln of (msgEl.innerText || "").split("\n").map((s) => s.trim())) {
       if (ln.startsWith("@file ")) { out.push({ lang: "file", body: ln }); continue; }
-      // цель + пробел; отсекаем декораторы (@xxx(...) — точка/скобка сразу после цели)
       if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
-      if (/^@[a-z0-9_]+\s*\(/i.test(ln)) continue;      // декоратор-стиль: @app (...)
+      if (/^@[a-z0-9_]+\s*\(/i.test(ln)) continue;
       if (ln.length > 2000) continue;
       out.push({ lang: "cmd", body: ln });
     }
@@ -57,32 +59,24 @@ let lastHash = "", prevText = "", stableTicks = 0, busy = false;
 async function dispatch(blk, msgHash) {
   busy = true;
   try {
-    // файл?
     const fm = blk.body.match(/^@file\s+(\S+)\s*\n([\s\S]*)$/);
     if (blk.lang === "file" || fm) {
       const path = fm ? fm[1] : "";
       const content = fm ? fm[2] : blk.body;
       if (!path) { fillChatInput("[bridge] ✗ @file без пути"); return; }
-      const res = await chrome.runtime.sendMessage({
-        type: "extFile",
-        payload: { path, content, url: location.href },
-      });
-      console.log("[bridge-ext] file:", res);
+      const res = await chrome.runtime.sendMessage({ type: "extFile", payload: { path, content, url: location.href } });
       if (res && res.reply_text) fillChatInput(res.reply_text);
       else if (res && res.ok) fillChatInput(`[bridge] @file ${path} — карточка, пин ${res.code} (${res.existed ? "ПЕРЕЗАПИСЬ" : "новый"})`);
       return;
     }
-    // команда?
     if (/^@[a-z0-9_]+/i.test(blk.body)) {
       const res = await chrome.runtime.sendMessage({
         type: "extCommand", exec: true,
         payload: { raw: blk.body, msg_hash: msgHash, url: location.href, adapter: "zai", wait_seconds: 25 },
       });
-      if (!res) { console.warn("[bridge-ext] background не ответил"); return; }
-      if (res.duplicate) { console.log("[bridge-ext] дубль"); return; }
-      console.log("[bridge-ext] ответ:", res);
+      if (!res) return;
+      if (res.duplicate) return;
       if (res.reply_text) fillChatInput(res.reply_text);
-      return;
     }
   } finally { busy = false; }
 }
@@ -98,17 +92,52 @@ setInterval(() => {
   const h = hash(t);
   if (h === lastHash) return;
   lastHash = h;
-  const blocks = extractBlocks(msg).filter((b) =>
-    b.lang === "file" || /^@[a-z0-9_]+/i.test(b.body));
+  const blocks = extractBlocks(msg).filter((b) => b.lang === "file" || /^@[a-z0-9_]+/i.test(b.body));
   if (!blocks.length) return;
   if (blocks.length > 1) console.warn("[bridge-ext] несколько блоков, отправляю последний");
   dispatch(blocks[blocks.length - 1], h);
 }, 700);
 
-// push-события
-chrome.runtime.onMessage.addListener((msg) => {
-  if (msg.type !== "bridgeEvent") return;
-  const ev = msg.event || {};
+/* ---- PUSH: свой поллинг событий (вместо offscreen) ---- */
+let lastEventId = 0;
+const seenEvents = new Set();
+
+async function pollEvents() {
+  if (!BRIDGE_TOKEN) return;
+  try {
+    const r = await fetch("http://127.0.0.1:8765/ext/events?since=" + lastEventId,
+      { headers: { "X-Bridge-Token": BRIDGE_TOKEN } });
+    if (r.ok && r.body) {
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let acc = "";
+      // читаем поток до ротации сервера (25с), затем fetch перезапустится
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        acc += dec.decode(value, { stream: true });
+        let i;
+        while ((i = acc.indexOf("\n\n")) >= 0) {
+          const frame = acc.slice(0, i); acc = acc.slice(i + 2);
+          let id = null, data = null;
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("id: ")) id = line.slice(4);
+            else if (line.startsWith("data: ")) data = line.slice(6);
+          }
+          if (id !== null) lastEventId = parseInt(id, 10);
+          if (!data) continue;
+          try { handleEvent(JSON.parse(data)); } catch {}
+        }
+      }
+    }
+  } catch {}
+  setTimeout(pollEvents, 1500);
+}
+
+function handleEvent(ev) {
+  if (seenEvents.has(ev.id)) return;
+  seenEvents.add(ev.id);
+  if (seenEvents.size > 200) seenEvents.delete(seenEvents.values().next().value);
+  console.log("[bridge-ext] event:", ev.kind, ev.id);
   if (ev.kind === "exec_done" && ev.source === "approve") {
     const tail = (ev.output_tail || "(нет вывода)").trim();
     const short = tail.length > 900 ? tail.slice(-700) + "\n…\n" : tail;
@@ -118,6 +147,8 @@ chrome.runtime.onMessage.addListener((msg) => {
   } else if (ev.kind === "rejected") {
     fillChatInput(`[bridge] ✗ карточка отклонена: ${ev.raw}`);
   } else if (ev.kind === "killed") {
-    fillChatInput("[bridge] ⛔ kill: очередь очищена, мост на паузе");
+    fillChatInput("[bridge] ⛔ kill: мост на паузе");
   }
-});
+}
+
+pollEvents();
