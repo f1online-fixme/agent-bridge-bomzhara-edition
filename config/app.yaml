@@ -8,15 +8,15 @@ auth:
 
 terminal:
   shell: auto               # auto → pwsh, fallback powershell
-  cols: 110
-  rows: 30
+  cols: 160
+  rows: 40
   cwd: null                 # рабочая директория сессии
   ready_timeout: 15         # сек, ожидание __BRIDGE_READY__
   quiet_timeout: 3.0        # тишина → проверка NEEDS_INPUT
   hard_timeout: 900         # сек, абсолютный предел команды
 
 output:
-  tail_lines: 40
+  tail_lines: 60
 
 paths:
   log_dir: logs

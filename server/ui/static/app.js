@@ -64,7 +64,7 @@ function initTerm() {
     return;
   }
   term = new Terminal({
-    cols: 110, rows: 30,   // ОБЯЗАНО совпадать с pty (config/app.yaml), иначе курсор уезжает
+    cols: 160, rows: 40,   // ОБЯЗАНО совпадать с pty (config/app.yaml), иначе курсор уезжает
     fontFamily: "Consolas, monospace", fontSize: 13,
     theme: { background: "#0c0c0c" }, cursorBlink: true,
   });
