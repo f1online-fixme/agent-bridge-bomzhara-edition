@@ -1,7 +1,6 @@
-/* agent-bridge panel — v7
-   Изменения v7: rows 30 (=pty), resize по /api/state, карточки @file,
-   буфер ввода карточек + восстановление фокуса, 403-стоп стрима. */
-console.log("[bridge] app.js v12");
+/* agent-bridge panel — v13
+   v13: multi-target @all разрешён (сервер решает), сводка серии в плане. */
+console.log("[bridge] app.js v13");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -91,7 +90,7 @@ async function streamTerm() {
   let resp;
   try { resp = await fetch("/api/term" + q, { headers: { "X-Bridge-Token": token } }); }
   catch { setTimeout(streamTerm, 1500); return; }
-  if (resp.status === 403) { streaming = false; return; }   // токен протух — модалка возьмёт управление
+  if (resp.status === 403) { streaming = false; return; }
   if (!resp.ok || !resp.body) { setTimeout(streamTerm, 1500); return; }
   const reader = resp.body.getReader();
   const dec = new TextDecoder();
@@ -112,7 +111,7 @@ async function streamTerm() {
       if (data) { try { const ev = JSON.parse(data); if (ev.d) term.write(ev.d); } catch {} }
     }
   }
-  setTimeout(streamTerm, 500);   // ротация/обрыв → реконнект с дельтой
+  setTimeout(streamTerm, 500);
 }
 
 // ---------- состояние ----------
@@ -120,7 +119,7 @@ function badge(el, text, cls) { el.textContent = text; el.className = "badge " +
 function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
 
 let pendingSig = "";
-const typedBuf = {};   // approval_id -> {typed, editedRaw} — переживает перерисовки
+const typedBuf = {};
 
 function updateAges(box) {
   const now = Date.now() / 1000;
@@ -136,7 +135,6 @@ async function pollState() {
   if (st.status === 403) { token = ""; showToken(); return; }
   if (!st.ok) return;
   const d = st.data;
-  // синхрон размеров терминала с pty
   if (d.term && term && term.resize && (term.cols !== d.term.cols || term.rows !== d.term.rows)) {
     term.resize(d.term.cols, d.term.rows);
   }
@@ -162,9 +160,8 @@ function renderPending(list) {
   const box = $("#approvals");
   $("#pending-count").textContent = list.length ? `(${list.length})` : "";
   const sig = JSON.stringify(list);
-  if (sig === pendingSig) { updateAges(box); return; }   // без rebuild — фокус жив
+  if (sig === pendingSig) { updateAges(box); return; }
 
-  // сохранить, кто и что редактировал (фокус + каретка)
   const act = document.activeElement;
   const actCard = act && act.closest && act.closest(".approval");
   const saved = actCard ? {
@@ -219,11 +216,11 @@ function renderPending(list) {
       });
     }
     if (taEl && buf.editedRaw) taEl.value = buf.editedRaw;
+
     card.querySelector(".do-approve").onclick = async () => {
       const typed = typedEl ? typedEl.value : null;
       const r = await api("POST", "/api/approve", { id: p.id, typed, wait_seconds: 20 });
       if (r.ok && isFile) {
-        // результат — в постоянное поле файловой карточки, не в умирающую карточку
         $("#file-msg").textContent = "✓ записан: " + r.data.written +
           " (" + r.data.bytes + " B" + (r.data.backup ? ", бэкап " + r.data.backup : "") + ")";
       } else {
@@ -255,7 +252,6 @@ function renderPending(list) {
     box.appendChild(card);
   }
 
-  // вернуть фокус и каретку
   if (saved) {
     const card = box.querySelector(`.approval[data-apr-id="${saved.id}"]`);
     const el = card && (saved.isTextarea ? card.querySelector(".edit-area textarea") : card.querySelector("input.typed"));
@@ -281,10 +277,13 @@ let plannedRaw = null;
   v.classList.remove("hidden");
   if (!r.ok) { v.innerHTML = `<div class="issues">${esc(JSON.stringify(r.data))}</div>`; $("#btn-send").classList.add("hidden"); return; }
   plannedRaw = raw;
-  v.innerHTML = r.data.items.map((i) =>
-    `<div class="plan-item"><b>@${esc(i.target)}</b> <span class="badge act-${esc(i.action)}">${esc(i.tier)}→${esc(i.action)}</span><pre>${esc(i.rewritten)}</pre><span class="rule">${esc(i.rule)}</span></div>`
-  ).join("") + (r.data.issues.length ? `<div class="issues">${esc(JSON.stringify(r.data.issues))}</div>` : "");
-  $("#btn-send").classList.toggle("hidden", !!r.data.issues.length || r.data.items.length !== 1);
+  const isSeries = r.data.items.length > 1;
+  v.innerHTML = (isSeries ? '<div class="msg">серия @all — после подтверждения цели исполнятся последовательно</div>' : "") +
+    r.data.items.map((i) =>
+      `<div class="plan-item"><b>@${esc(i.target)}</b> <span class="badge act-${esc(i.action)}">${esc(i.tier)}→${esc(i.action)}</span><pre>${esc(i.rewritten)}</pre><span class="rule">${esc(i.rule)}</span></div>`
+    ).join("") +
+    (r.data.issues.length ? `<div class="issues">${esc(JSON.stringify(r.data.issues))}</div>` : "");
+  $("#btn-send").classList.toggle("hidden", !!r.data.issues.length);
 };
  $("#btn-send").onclick = async () => {
   const r = await api("POST", "/api/exec", { raw: plannedRaw, wait_seconds: 15 });

@@ -1,10 +1,7 @@
-/* v5: push через собственный поллинг /ext/events (fetch из content-мира),
-   команды/файлы — как v4. Offscreen не используется (не поддержан в этом Chrome). */
-console.log("[bridge-ext] content v5");
+/* v6: push-поллинг /ext/events, чистый префикс в approve-push, fallback-извлечение. */
+console.log("[bridge-ext] content v6");
 
-let BRIDGE_TOKEN = "dev-token-1";   // fallback: основной источник — getToken
-
-// токен достаём через background (storage недоступен из content-мира)
+let BRIDGE_TOKEN = "";
 chrome.runtime.sendMessage({ type: "getToken" }, (r) => { BRIDGE_TOKEN = (r && r.token) || ""; });
 
 function hash(s) {
@@ -98,7 +95,7 @@ setInterval(() => {
   dispatch(blocks[blocks.length - 1], h);
 }, 700);
 
-/* ---- PUSH: свой поллинг событий (вместо offscreen) ---- */
+/* ---- PUSH: свой поллинг событий ---- */
 let lastEventId = 0;
 const seenEvents = new Set();
 
@@ -110,7 +107,6 @@ async function pollEvents() {
     if (r.ok && r.body) {
       const reader = r.body.getReader(), dec = new TextDecoder();
       let acc = "";
-      // читаем поток до ротации сервера (25с), затем fetch перезапустится
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -139,9 +135,14 @@ function handleEvent(ev) {
   if (seenEvents.size > 200) seenEvents.delete(seenEvents.values().next().value);
   console.log("[bridge-ext] event:", ev.kind, ev.id);
   if (ev.kind === "exec_done" && ev.source === "approve") {
+    const cleanCmd = (ev.raw || "").replace(/^@[a-z0-9_]+\s+/i, "");
     const tail = (ev.output_tail || "(нет вывода)").trim();
     const short = tail.length > 900 ? tail.slice(-700) + "\n…\n" : tail;
-    fillChatInput(`[bridge] ✓ исполнено (approve): @${ev.target} ❯ ${ev.raw}\nexit ${ev.exit_code}\n─\n${short}`);
+    fillChatInput(`[bridge] ✓ исполнено (approve): @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`);
+  } else if (ev.kind === "all_done") {
+    const rows = (ev.results || []).map(r =>
+      `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`).join("\n");
+    fillChatInput(`[bridge] ✓ @all завершено:\n${rows}`);
   } else if (ev.kind === "file_done") {
     fillChatInput(`[bridge] ✓ файл записан: ${ev.path} (${ev.bytes} B${ev.backup ? ", бэкап " + ev.backup : ""})`);
   } else if (ev.kind === "rejected") {

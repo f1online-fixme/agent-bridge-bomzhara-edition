@@ -340,9 +340,21 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
     raw = _raw_of(req)
     plan = _plan_or_422(app, raw)
     if len(plan.items) != 1:
-        raise HTTPException(422, "multi-target (@all) — очередь в этапе 4")
+        if not plan.selector.startswith("all"):
+            raise HTTPException(422, "multi-target без @all-селектора не поддерживается")
+        if req.wait_seconds and req.wait_seconds > 5:
+            req.wait_seconds = 5   # серия не должна держать запрос
+        ap = app.state.approvals.add(raw, item=None, kind="all",
+                                     rewritten_masked=f"{len(plan.items)} целей: " +
+                                     ", ".join("@" + i.target_name for i in plan.items))
+        ap.meta["plan"] = plan
+        app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
+                                  "raw": raw, "kind": "all",
+                                  "targets": [i.target_name for i in plan.items],
+                                  "source": "panel"})
+        return {"status": "awaiting_approval", "approval_id": ap.id, "code": ap.code,
+                "targets": [i.target_name for i in plan.items]}
     item = plan.items[0]
-
     if item.action != "auto":
         ap = app.state.approvals.add(raw, item)
         app.state.journal.append({
@@ -357,6 +369,41 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
         raise HTTPException(429, detail={"reason": f"circuit breaker: {tripped}"})
     return await _execute(app, raw, item, approved=False, wait_seconds=req.wait_seconds)
 
+class AllQueue:
+    """Последовательное исполнение @all-планов. Один активный прогон."""
+    def __init__(self):
+        self._lock = asyncio.Lock()
+
+    async def run(self, plan, approved: bool, wait_seconds: int) -> list[dict]:
+        async with self._lock:
+            results = []
+            vault: SecretVault = app.state.vault
+            runner: ExecRunner = app.state.runner
+            for item in plan.items:
+                try:
+                    command = vault.resolve(item.rewritten)
+                except SecretError as e:
+                    results.append({"target": item.target_name, "error": str(e)})
+                    continue
+                if runner.busy():
+                    results.append({"target": item.target_name, "error": "terminal busy"})
+                    break
+                exec_id = runner.start(command)
+                app.state.pipeline.breaker.record(item.action, approved)
+                app.state.journal.append({"event": "route", "exec_id": exec_id,
+                                          "raw": plan.raw, "target": item.target_name,
+                                          "tier": item.tier, "action": item.action,
+                                          "approved": approved})
+                rec = await _wait_terminal(runner, exec_id, wait_seconds)
+                view = rec_view(rec, vault)
+                tail = (view["output_tail"] or "")
+                results.append({"target": item.target_name, "state": view["state"],
+                                "exit_code": view["exit_code"], "tail": tail[:400]})
+            app.state.bus.publish("all_done", results=results)
+            return results
+
+
+app.state.all_queue = AllQueue()
 
 @app.post("/api/approve")
 async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
@@ -394,13 +441,22 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
         })
         return {"written": str(dest), "backup": str(backup) if backup else None,
                 "bytes": len(resolved.encode("utf-8"))}
-
+    if ap.kind == "all":
+        plan = ap.meta.get("plan")
+        app.state.approvals.pop(req.id)
+        app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
+                                  "raw": ap.raw, "kind": "all"})
+        results = await app.state.all_queue.run(plan, approved=True, wait_seconds=req.wait_seconds or 60)
+        return {"status": "all_done", "results": results}
     # --- обычная команда ---
     if app.state.runner.busy():
         raise HTTPException(409, f"terminal busy: {app.state.runner.current_id} — карточка остаётся в очереди")
     app.state.approvals.pop(req.id)
     app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
                               "raw": ap.raw, "edited": ap.edited})
+    if getattr(ap.item, "is_all", False) or ap.raw.startswith("@all"):
+        results = await app.state.all_queue.run_plan(ap, wait_seconds=req.wait_seconds)
+        return {"status": "all_done", "results": results}
     res = await _execute(app, ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
     app.state.bus.publish("exec_done", source="approve", exec_id=res["id"],
                           raw=ap.raw, target=ap.item.target_name,
