@@ -1,6 +1,6 @@
-/* agent-bridge panel — v13
-   v13: multi-target @all разрешён (сервер решает), сводка серии в плане. */
-console.log("[bridge] app.js v13");
+/* agent-bridge panel — v14
+   v14: бейджи всех адаптеров, терминал-ресинхрон по stream_len. */
+console.log("[bridge] app.js v14");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -64,7 +64,7 @@ function initTerm() {
     return;
   }
   term = new Terminal({
-    cols: 160, rows: 40,   // ОБЯЗАНО совпадать с pty (config/app.yaml), иначе курсор уезжает
+    cols: 160, rows: 40,
     fontFamily: "Consolas, monospace", fontSize: 13,
     theme: { background: "#0c0c0c" }, cursorBlink: true,
   });
@@ -86,7 +86,7 @@ function startStream() {
 }
 
 async function streamTerm() {
-  const q = lastTermId != null ? `?since=${lastTermId}` : "?since=-1";
+  const q = (lastTermId === null || lastTermId === -1) ? "?since=-1" : `?since=${lastTermId}`;
   let resp;
   try { resp = await fetch("/api/term" + q, { headers: { "X-Bridge-Token": token } }); }
   catch { setTimeout(streamTerm, 1500); return; }
@@ -107,7 +107,11 @@ async function streamTerm() {
         if (line.startsWith("id: ")) id = line.slice(4);
         else if (line.startsWith("data: ")) data = line.slice(6);
       }
-      if (id !== null) lastTermId = parseInt(id, 10);
+      if (id !== null) {
+        const parsed = parseInt(id, 10);
+        if (Number.isNaN(parsed)) { lastTermId = null; break; }
+        lastTermId = parsed;
+      }
       if (data) { try { const ev = JSON.parse(data); if (ev.d) term.write(ev.d); } catch {} }
     }
   }
@@ -135,6 +139,9 @@ async function pollState() {
   if (st.status === 403) { token = ""; showToken(); return; }
   if (!st.ok) return;
   const d = st.data;
+  if (d.term && d.term.stream_len !== undefined && lastTermId > d.term.stream_len) {
+    lastTermId = null;
+  }
   if (d.term && term && term.resize && (term.cols !== d.term.cols || term.rows !== d.term.rows)) {
     term.resize(d.term.cols, d.term.rows);
   }
@@ -147,12 +154,16 @@ async function pollState() {
   $("#btn-resume").classList.toggle("hidden", !d.paused);
   renderPending(d.pending);
   renderRecent(d.recent);
-  const ad = (d.adapters && d.adapters.zai) || null;
+  const ads = d.adapters || {};
   const ab = $("#b-adapter");
   if (ab) {
-    if (!ad) badge(ab, "адаптер: нет сигнала", "warn");
-    else badge(ab, ad.selectors_ok ? "адаптер zai: OK" : "адаптер zai: СЛОМАН",
-               ad.selectors_ok ? "ok" : "err");
+    const names = Object.keys(ads);
+    if (!names.length) badge(ab, "адаптеры: нет сигнала", "warn");
+    else {
+      const parts = names.map((n) => `${n}:${ads[n].selectors_ok ? "OK" : "СЛОМАН"}`);
+      const allOk = names.every((n) => ads[n].selectors_ok);
+      badge(ab, "адаптеры " + parts.join(" "), allOk ? "ok" : "err");
+    }
   }
 }
 
@@ -217,7 +228,9 @@ function renderPending(list) {
     }
     if (taEl && buf.editedRaw) taEl.value = buf.editedRaw;
 
-    card.querySelector(".do-approve").onclick = async () => {
+    card.querySelector(".do-approve").onclick = async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true; btn.textContent = "⏳ …";
       const typed = typedEl ? typedEl.value : null;
       const r = await api("POST", "/api/approve", { id: p.id, typed, wait_seconds: 20 });
       if (r.ok && isFile) {

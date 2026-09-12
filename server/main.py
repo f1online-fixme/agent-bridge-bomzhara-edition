@@ -309,12 +309,13 @@ def api_state(_: None = Depends(require_token)):
                    "busy": r.busy(), "current": r.current_id},
         "paused": app.state.paused,
         "term": {"cols": app.state.cfg["terminal"]["cols"],
-                 "rows": app.state.cfg["terminal"]["rows"]},        
+                 "rows": app.state.cfg["terminal"]["rows"],
+                 "stream_len": len(app.state.session.raw)},
         "breaker": {"consecutive": br.consecutive, "window": br.window_size,
                     "max_consecutive": br.max_consecutive, "max_per_hour": br.max_per_hour,
                     "tripped": br.tripped()},
         "pending": app.state.approvals.view(),
-        "adapters": app.state.adapters,        
+        "adapters": app.state.adapters,
         "recent": [rec_view(x, app.state.vault)
                    for x in list(r.records.values())[-15:][::-1]],
     }
@@ -334,16 +335,16 @@ def api_plan(req: ExecRequest, _: None = Depends(require_token)):
 
 @app.post("/api/exec")
 async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
-    """auto → исполнение; confirm/confirm_id → карточка (202)."""
+    """auto → исполнение; confirm/confirm_id → карточка; @all → карточка серии."""
     if app.state.paused:
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     raw = _raw_of(req)
     plan = _plan_or_422(app, raw)
+
+    # multi-target: только @all-селекторы → карточка серии
     if len(plan.items) != 1:
         if not plan.selector.startswith("all"):
             raise HTTPException(422, "multi-target без @all-селектора не поддерживается")
-        if req.wait_seconds and req.wait_seconds > 5:
-            req.wait_seconds = 5   # серия не должна держать запрос
         ap = app.state.approvals.add(raw, item=None, kind="all",
                                      rewritten_masked=f"{len(plan.items)} целей: " +
                                      ", ".join("@" + i.target_name for i in plan.items))
@@ -354,7 +355,9 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
                                   "source": "panel"})
         return {"status": "awaiting_approval", "approval_id": ap.id, "code": ap.code,
                 "targets": [i.target_name for i in plan.items]}
+
     item = plan.items[0]
+
     if item.action != "auto":
         ap = app.state.approvals.add(raw, item)
         app.state.journal.append({
@@ -368,6 +371,7 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
     if tripped:
         raise HTTPException(429, detail={"reason": f"circuit breaker: {tripped}"})
     return await _execute(app, raw, item, approved=False, wait_seconds=req.wait_seconds)
+
 
 class AllQueue:
     """Последовательное исполнение @all-планов. Один активный прогон."""
@@ -405,26 +409,29 @@ class AllQueue:
 
 app.state.all_queue = AllQueue()
 
+
 @app.post("/api/approve")
 async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
+    """Пин-подтверждение. Идемпотентно: повторный вызов не теряет и не дублирует."""
     if app.state.paused:
         raise HTTPException(429, "paused (kill switch) — /api/resume")
-    ap = app.state.approvals.get(req.id)
+    ap = app.state.approvals.pop(req.id)     # атомарный захват карточки
     if not ap:
-        raise HTTPException(404, "unknown approval")
+        app.state.journal.append({"event": "approve_miss", "approval_id": req.id})
+        return {"status": "already_done", "approval_id": req.id}
     if ap.action == "confirm_id":
         typed = (req.typed or "").strip().lower()
         if not typed or not hmac.compare_digest(typed, ap.code):
-            raise HTTPException(403, f"введите код карточки ({ap.code}) для подтверждения")
+            app.state.approvals.add_back(ap)   # вернуть — пин неверный, карточку не теряем
+            raise HTTPException(403, f"введите пин карточки ({ap.code})")
 
-    # --- доставка файла (терминал не используется) ---
+    # --- файловая доставка ---
     if ap.kind == "file":
         try:
             resolved = app.state.vault.resolve(ap.content or "")
         except SecretError as e:
             app.state.journal.append({"event": "file_failed", "approval_id": ap.id, "error": str(e)})
             raise HTTPException(422, f"секреты: {e}")
-        app.state.approvals.pop(req.id)
         dest = Path(ap.meta["path"])
         backup = None
         if ap.meta.get("existed"):
@@ -433,41 +440,41 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
             backup = bdir / f"{time.strftime('%Y%m%d_%H%M%S')}_{dest.name}"
             shutil.copy2(dest, backup)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(resolved, encoding="utf-8", newline="")   # newline="": LF не трогаем
-        app.state.journal.append({
-            "event": "file_written", "approval_id": ap.id, "path": str(dest),
-            "backup": str(backup) if backup else None,
-            "bytes": len(resolved.encode("utf-8")), "sha256": ap.meta.get("sha256"),
-        })
-        return {"written": str(dest), "backup": str(backup) if backup else None,
-                "bytes": len(resolved.encode("utf-8"))}
+        dest.write_text(resolved, encoding="utf-8", newline="")
+        res = {"written": str(dest), "backup": str(backup) if backup else None,
+               "bytes": len(resolved.encode("utf-8"))}
+        app.state.bus.publish("file_done", path=str(dest), backup=res["backup"],
+                              bytes=res["bytes"], sha256=ap.meta.get("sha256"))
+        app.state.journal.append({"event": "file_written", "approval_id": ap.id,
+                                  "path": str(dest), "backup": res["backup"],
+                                  "bytes": res["bytes"]})
+        return res
+
+    # --- @all-очередь ---
     if ap.kind == "all":
         plan = ap.meta.get("plan")
-        app.state.approvals.pop(req.id)
         app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
                                   "raw": ap.raw, "kind": "all"})
-        results = await app.state.all_queue.run(plan, approved=True, wait_seconds=req.wait_seconds or 60)
+        results = await app.state.all_queue.run(plan, approved=True,
+                                                wait_seconds=req.wait_seconds or 60)
         return {"status": "all_done", "results": results}
-    # --- обычная команда ---
-    if app.state.runner.busy():
-        raise HTTPException(409, f"terminal busy: {app.state.runner.current_id} — карточка остаётся в очереди")
-    app.state.approvals.pop(req.id)
+
+    # --- обычная команда: не терять при busy ---
+    runner: ExecRunner = app.state.runner
+    if runner.busy():
+        app.state.approvals.add_back(ap)
+        app.state.journal.append({"event": "approve_busy", "approval_id": ap.id, "raw": ap.raw})
+        raise HTTPException(409, f"terminal busy: {runner.current_id} — карточка возвращена в очередь, повтори позже")
+
     app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
                               "raw": ap.raw, "edited": ap.edited})
-    if getattr(ap.item, "is_all", False) or ap.raw.startswith("@all"):
-        results = await app.state.all_queue.run_plan(ap, wait_seconds=req.wait_seconds)
-        return {"status": "all_done", "results": results}
     res = await _execute(app, ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
-    app.state.bus.publish("exec_done", source="approve", exec_id=res["id"],
+    app.state.bus.publish("exec_done", source="approve",
+                          adapter=ap.meta.get("adapter"), exec_id=res["id"],
                           raw=ap.raw, target=ap.item.target_name,
                           state=res["state"], exit_code=res["exit_code"],
                           output_tail=res["output_tail"])
     return res
-    res = {"written": str(dest), "backup": str(backup) if backup else None,
-           "bytes": len(resolved.encode("utf-8"))}
-    app.state.bus.publish("file_done", path=str(dest), backup=res["backup"],
-                          bytes=res["bytes"], sha256=ap.meta.get("sha256"))
-    return res        
 
 
 @app.post("/api/reject")
@@ -668,18 +675,17 @@ def ext_command(req: ExtCommandRequest, request: Request, _: None = Depends(requ
 
     
 class ExtExecRequest(ExtCommandRequest):
-    wait_seconds: int = Field(default=25, ge=0, le=60)
+    wait_seconds: int = Field(default=45, ge=0, le=60)
 
 
 @app.post("/ext/exec")
 async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(require_token)):
-    """Команда из чата → полный цикл. auto → исполнение + отчёт с выводом.
-    confirm/confirm_id → карточка в панели (reply-статус). CB для ext-канала строже."""
+    """Команда из чата → полный цикл. auto → исполнение + отчёт; иначе карточка."""
     origin = request.headers.get("origin", "")
     if not origin.startswith("chrome-extension://"):
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
     if app.state.paused:
-        return {"ok": False, "reply_text": "[bridge] ⏸ пауза (kill switch) — включи в панели /api/resume"}
+        return {"ok": False, "reply_text": "[bridge] ⏸ пауза (kill switch) — /api/resume"}
 
     if req.msg_hash in _ext_seen:
         return {"ok": True, "duplicate": True}
@@ -692,7 +698,7 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
     issues = [{"code": i.code, "message": i.message} for i in plan.issues]
     if issues or len(plan.items) != 1:
         reason = "; ".join(f"{i['code']}: {i['message']}" for i in issues) or \
-                 "multi-target/@all — очередь пока только в панели"
+                 "multi-target/@all — исполнение через панель"
         app.state.journal.append({"event": "ext_command", "adapter": req.adapter,
                                   "raw": raw, "msg_hash": req.msg_hash,
                                   "url": req.url, "rejected": reason})
@@ -711,33 +717,32 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         if runner.busy():
             return {"ok": False, "reply_text": f"[bridge] терминал занят ({runner.current_id}) — повтори позже"}
         vault: SecretVault = app.state.vault
-        command = vault.resolve(item.rewritten)   # SecretError невозможен: план уже прошёл check()
+        command = vault.resolve(item.rewritten)
         exec_id = runner.start(command)
         br.record("auto", False)
         rec = await _wait_terminal(runner, exec_id, req.wait_seconds)
-        app.state.bus.publish("exec_done", source="ext", exec_id=exec_id,
-                              raw=raw, target=item.target_name,
+        app.state.bus.publish("exec_done", source="ext", adapter=req.adapter,
+                              exec_id=exec_id, raw=raw, target=item.target_name,
                               state=rec.state, exit_code=rec.exit_code,
-                              output_tail=rec.output_tail)        
+                              output_tail=rec.output_tail)
         view = rec_view(rec, vault)
         tail = (view["output_tail"] or "(нет вывода)").strip()
         if len(tail) > 1500:
             tail = tail[:700] + "\n…\n" + tail[-700:]
-        reply = (f"[bridge] @{item.target_name} ❯ {plan.command}\n"            
+        reply = (f"[bridge] @{item.target_name} ❯ {plan.command}\n"
                  f"exit {view['exit_code']}\n─\n{tail}")
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 
-    # не-auto или CB-трип: карточка в панели, отчёт в чат
     tripped_txt = f" (circuit breaker: {tripped})" if tripped else ""
     ap = app.state.approvals.add(raw, item)
-    app.state.journal.append({"event": "ext_command", "adapter": req.adapter,
-                              "raw": raw, "msg_hash": req.msg_hash, "url": req.url,
-                              "target": item.target_name, "tier": item.tier,
-                              "action": item.action, "approval_id": ap.id})
+    ap.meta["adapter"] = req.adapter
+    app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
+                              "raw": raw, "target": item.target_name,
+                              "tier": item.tier, "action": item.action,
+                              "source": "ext", "adapter": req.adapter})
     return {"ok": True, "executed": False, "approval_id": ap.id,
             "reply_text": (f"[bridge] @{item.target_name} {item.tier}→{item.action}{tripped_txt} — "
-                           f"ждёт подтверждения в панели (карточка, код {ap.code}). "
-                           f"После approve отчёт прийдёт следующим сообщением.")}
+                           f"ждёт карточки в панели: введи пин {ap.code} и «Выполнить».")}
 
 
 async def _wait_terminal(runner, exec_id: str, wait_seconds: int):

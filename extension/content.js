@@ -1,5 +1,28 @@
-/* v6: push-поллинг /ext/events, чистый префикс в approve-push, fallback-извлечение. */
-console.log("[bridge-ext] content v6");
+/* v8: мульти-адаптер (zai + gpt), push-поллинг, file-канал ТОЛЬКО через панель. */
+console.log("[bridge-ext] content v8", location.hostname);
+
+const ADAPTERS = {
+  "chat.z.ai": {
+    name: "zai",
+    lastMsg: () => [...document.querySelectorAll(".chat-assistant")].pop() || null,
+    blocks: (el) => [...el.querySelectorAll("code")]
+      .filter((c) => !c.classList.contains("codespan"))
+      .map((c) => (c.textContent || "").trim()),
+    input: () => document.querySelector("#chat-input"),
+    kind: "textarea",
+  },
+  "chatgpt.com": {
+    name: "gpt",
+    lastMsg: () => [...document.querySelectorAll('[data-message-author-role="assistant"]')].pop() || null,
+    blocks: (el) => [...el.querySelectorAll("pre code")].map((c) => (c.textContent || "").trim()),
+    input: () => document.querySelector("#prompt-textarea"),
+    kind: "contenteditable",
+  },
+};
+const HOST = location.hostname.replace(/^www\./, "");
+const ADAPTER = ADAPTERS[HOST];
+if (!ADAPTER) { console.warn("[bridge-ext] домен без адаптера:", HOST); }
+else {
 
 let BRIDGE_TOKEN = "";
 chrome.runtime.sendMessage({ type: "getToken" }, (r) => { BRIDGE_TOKEN = (r && r.token) || ""; });
@@ -9,43 +32,50 @@ function hash(s) {
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
   return "h" + (h >>> 0).toString(16);
 }
-function lastAssistant() {
-  const list = document.querySelectorAll(".chat-assistant");
-  return list.length ? list[list.length - 1] : null;
+
+function fillInput(el, text) {
+  if (!el) return false;
+  try {
+    if (ADAPTER.kind === "textarea") {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      setter.call(el, text);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    }
+    el.focus();
+    const ok = document.execCommand("selectAll", false, null)
+            && document.execCommand("insertText", false, text);
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
+    if (ok) return true;
+    console.warn("[bridge-ext] вставка не взята редактором — отчёт в консоли:\n" + text);
+    return false;
+  } catch (e) {
+    console.warn("[bridge-ext] fillInput error:", e.message);
+    return false;
+  }
 }
-function fillChatInput(text) {
-  const ta = document.querySelector("#chat-input");
-  if (!ta) return false;
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
-  setter.call(ta, text);
-  ta.dispatchEvent(new Event("input", { bubbles: true }));
-  return true;
-}
+
 function selectorsOk() {
-  return !!document.querySelector("#chat-input") && !!document.querySelector(".chat-assistant");
+  return !!ADAPTER.input() && !!ADAPTER.lastMsg();
 }
 setInterval(() => {
   chrome.runtime.sendMessage({ type: "heartbeat", payload: {
-    adapter: "zai", selectors_ok: selectorsOk(), url: location.href } });
+    adapter: ADAPTER.name, selectors_ok: selectorsOk(), url: location.href } });
 }, 20000);
 
-function extractBlocks(msgEl) {
+function extractCommands(msgEl) {
   const out = [];
-  const codes = [...msgEl.querySelectorAll("code")]
-    .filter((c) => !c.classList.contains("codespan"));
-  for (const c of codes) {
-    const body = (c.textContent || "").trim();
-    if (body.startsWith("@file ")) { out.push({ lang: "file", body }); continue; }
-    if (/^@[a-z0-9_]+(\s|$)/.test(body) && !body.includes("\n"))
-      out.push({ lang: "cmd", body });
+  for (const b of ADAPTER.blocks(msgEl)) {
+    if (b.startsWith("@file ")) continue;            // file-канал: только панель
+    if (/^@[a-z0-9_]+\s/i.test(b)) out.push({ kind: "cmd", body: b });
   }
-  if (!out.length) {
+  if (!out.length) {                                  // строковый fallback
     for (const ln of (msgEl.innerText || "").split("\n").map((s) => s.trim())) {
-      if (ln.startsWith("@file ")) { out.push({ lang: "file", body: ln }); continue; }
+      if (ln.startsWith("@file ")) continue;          // и тут не глотаем
       if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
       if (/^@[a-z0-9_]+\s*\(/i.test(ln)) continue;
       if (ln.length > 2000) continue;
-      out.push({ lang: "cmd", body: ln });
+      out.push({ kind: "cmd", body: ln });
     }
   }
   return out;
@@ -53,34 +83,30 @@ function extractBlocks(msgEl) {
 
 let lastHash = "", prevText = "", stableTicks = 0, busy = false;
 
-async function dispatch(blk, msgHash) {
+async function dispatchCmd(body, msgHash) {
   busy = true;
   try {
-    const fm = blk.body.match(/^@file\s+(\S+)\s*\n([\s\S]*)$/);
-    if (blk.lang === "file" || fm) {
-      const path = fm ? fm[1] : "";
-      const content = fm ? fm[2] : blk.body;
-      if (!path) { fillChatInput("[bridge] ✗ @file без пути"); return; }
-      const res = await chrome.runtime.sendMessage({ type: "extFile", payload: { path, content, url: location.href } });
-      if (res && res.reply_text) fillChatInput(res.reply_text);
-      else if (res && res.ok) fillChatInput(`[bridge] @file ${path} — карточка, пин ${res.code} (${res.existed ? "ПЕРЕЗАПИСЬ" : "новый"})`);
+    let res = null;
+    try {
+      res = await chrome.runtime.sendMessage({
+        type: "extCommand", exec: true,
+        payload: { raw: body, msg_hash: msgHash, url: location.href, adapter: ADAPTER.name, wait_seconds: 45 },
+      });
+    } catch (e) {
+      console.error("[bridge-ext] SW недоступен:", e.message);
+      fillInput(ADAPTER.input(), "[bridge] ✗ SW не ответил: " + e.message);
       return;
     }
-    if (/^@[a-z0-9_]+/i.test(blk.body)) {
-      const res = await chrome.runtime.sendMessage({
-        type: "extCommand", exec: true,
-        payload: { raw: blk.body, msg_hash: msgHash, url: location.href, adapter: "zai", wait_seconds: 25 },
-      });
-      if (!res) return;
-      if (res.duplicate) return;
-      if (res.reply_text) fillChatInput(res.reply_text);
-    }
+    if (!res) { console.warn("[bridge-ext] SW вернул пусто"); return; }
+    if (res.duplicate) { console.log("[bridge-ext] дубль"); return; }
+    console.log("[bridge-ext] ответ:", res);
+    if (res.reply_text) fillInput(ADAPTER.input(), res.reply_text);
   } finally { busy = false; }
 }
 
 setInterval(() => {
-  if (busy) return;
-  const msg = lastAssistant();
+  if (busy || !ADAPTER) return;
+  const msg = ADAPTER.lastMsg();
   if (!msg) return;
   const t = msg.innerText || "";
   stableTicks = (t === prevText) ? stableTicks + 1 : 0;
@@ -89,13 +115,13 @@ setInterval(() => {
   const h = hash(t);
   if (h === lastHash) return;
   lastHash = h;
-  const blocks = extractBlocks(msg).filter((b) => b.lang === "file" || /^@[a-z0-9_]+/i.test(b.body));
+  const blocks = extractCommands(msg);
   if (!blocks.length) return;
   if (blocks.length > 1) console.warn("[bridge-ext] несколько блоков, отправляю последний");
-  dispatch(blocks[blocks.length - 1], h);
+  dispatchCmd(blocks[blocks.length - 1].body, h);
 }, 700);
 
-/* ---- PUSH: свой поллинг событий ---- */
+/* ---- PUSH ---- */
 let lastEventId = 0;
 const seenEvents = new Set();
 
@@ -130,26 +156,27 @@ async function pollEvents() {
 }
 
 function handleEvent(ev) {
+  if (ev.adapter && ev.adapter !== ADAPTER.name) return;   // чужой чат — молчим
   if (seenEvents.has(ev.id)) return;
   seenEvents.add(ev.id);
-  if (seenEvents.size > 200) seenEvents.delete(seenEvents.values().next().value);
   console.log("[bridge-ext] event:", ev.kind, ev.id);
   if (ev.kind === "exec_done" && ev.source === "approve") {
     const cleanCmd = (ev.raw || "").replace(/^@[a-z0-9_]+\s+/i, "");
     const tail = (ev.output_tail || "(нет вывода)").trim();
     const short = tail.length > 900 ? tail.slice(-700) + "\n…\n" : tail;
-    fillChatInput(`[bridge] ✓ исполнено (approve): @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`);
+    fillInput(ADAPTER.input(), `[bridge] ✓ исполнено (approve): @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`);
   } else if (ev.kind === "all_done") {
-    const rows = (ev.results || []).map(r =>
-      `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`).join("\n");
-    fillChatInput(`[bridge] ✓ @all завершено:\n${rows}`);
+    const rows = (ev.results || []).map(r => `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`).join("\n");
+    fillInput(ADAPTER.input(), `[bridge] ✓ @all завершено:\n${rows}`);
   } else if (ev.kind === "file_done") {
-    fillChatInput(`[bridge] ✓ файл записан: ${ev.path} (${ev.bytes} B${ev.backup ? ", бэкап " + ev.backup : ""})`);
+    fillInput(ADAPTER.input(), `[bridge] ✓ файл записан: ${ev.path} (${ev.bytes} B${ev.backup ? ", бэкап " + ev.backup : ""})`);
   } else if (ev.kind === "rejected") {
-    fillChatInput(`[bridge] ✗ карточка отклонена: ${ev.raw}`);
+    fillInput(ADAPTER.input(), `[bridge] ✗ карточка отклонена: ${ev.raw}`);
   } else if (ev.kind === "killed") {
-    fillChatInput("[bridge] ⛔ kill: мост на паузе");
+    fillInput(ADAPTER.input(), "[bridge] ⛔ kill: мост на паузе");
   }
 }
 
 pollEvents();
+
+} // end if ADAPTER

@@ -108,6 +108,8 @@ def rewrite(target: Target, command: str) -> str:
     if target.identity:
         parts += ["-i", f"'{target.identity}'"]
     parts += ["-p", str(target.port)]
+    parts += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+              "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-T"]    
     if target.tty:
         parts.append("-t")
     parts += [f"{target.user}@{target.host}", f"'{q}'"]

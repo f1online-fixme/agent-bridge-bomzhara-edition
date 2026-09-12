@@ -60,6 +60,11 @@ class ApprovalStore:
     def pop(self, approval_id: str) -> Pending | None:
         with self._lock:
             return self._pending.pop(approval_id, None)
+    
+    def add_back(self, p: Pending) -> None:
+        """Вернуть карточку в очередь (неверный пин / terminal busy) — не терять."""
+        with self._lock:
+            self._pending[p.id] = p    
 
     def update(self, approval_id: str, raw: str, item) -> Pending | None:
         with self._lock:
