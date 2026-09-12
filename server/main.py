@@ -790,6 +790,11 @@ def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_to
     return {"ok": True, "approval_id": ap.id, "code": ap.code, "path": p, "existed": existed}    
 
 
+@app.get("/ext/events_since/{since}")
+def ext_events_since(since: int, _: None = Depends(require_token)):
+    return {"events": app.state.bus.since(max(0, since))}    
+
+
 # ВАЖНО: catch-all mount обязан быть ПОСЛЕДНИМ маршрутом в файле —
 # всё, что зарегистрировано после него, никогда не получит запрос
 app.mount("/", StaticFiles(directory=ROOT / "server" / "ui" / "static", html=True), name="static")

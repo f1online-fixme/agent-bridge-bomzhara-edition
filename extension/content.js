@@ -25,7 +25,15 @@ if (!ADAPTER) { console.warn("[bridge-ext] домен без адаптера:",
 else {
 
 let BRIDGE_TOKEN = "";
-chrome.runtime.sendMessage({ type: "getToken" }, (r) => { BRIDGE_TOKEN = (r && r.token) || ""; });
+
+function ctxAlive() {
+  try { return !!chrome.runtime && !!chrome.runtime.id; } catch { return false; }
+}
+
+// getToken (стартовый):
+if (ctxAlive()) {
+  chrome.runtime.sendMessage({ type: "getToken" }, (r) => { BRIDGE_TOKEN = (r && r.token) || ""; });
+}
 
 function hash(s) {
   let h = 0;
@@ -58,10 +66,13 @@ function fillInput(el, text) {
 function selectorsOk() {
   return !!ADAPTER.input() && !!ADAPTER.lastMsg();
 }
+
+// heartbeat:
 setInterval(() => {
+  if (!ctxAlive()) return;   // осиротевший скрипт — молча не мешаем
   chrome.runtime.sendMessage({ type: "heartbeat", payload: {
     adapter: ADAPTER.name, selectors_ok: selectorsOk(), url: location.href } });
-}, 20000);
+}, 20000);	
 
 function extractCommands(msgEl) {
   const out = [];
@@ -88,6 +99,7 @@ async function dispatchCmd(body, msgHash) {
   try {
     let res = null;
     try {
+	  if (!ctxAlive()) { busy = false; return; }
       res = await chrome.runtime.sendMessage({
         type: "extCommand", exec: true,
         payload: { raw: body, msg_hash: msgHash, url: location.href, adapter: ADAPTER.name, wait_seconds: 45 },
@@ -126,32 +138,20 @@ let lastEventId = 0;
 const seenEvents = new Set();
 
 async function pollEvents() {
-  if (!BRIDGE_TOKEN) return;
+  console.log("[bridge-ext] poll tick, token:", BRIDGE_TOKEN ? "есть" : "НЕТ");
+  while (!BRIDGE_TOKEN) { await new Promise((x) => setTimeout(x, 1000)); if (!ctxAlive()) return; }
   try {
-    const r = await fetch("http://127.0.0.1:8765/ext/events?since=" + lastEventId,
-      { headers: { "X-Bridge-Token": BRIDGE_TOKEN } });
-    if (r.ok && r.body) {
-      const reader = r.body.getReader(), dec = new TextDecoder();
-      let acc = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        acc += dec.decode(value, { stream: true });
-        let i;
-        while ((i = acc.indexOf("\n\n")) >= 0) {
-          const frame = acc.slice(0, i); acc = acc.slice(i + 2);
-          let id = null, data = null;
-          for (const line of frame.split("\n")) {
-            if (line.startsWith("id: ")) id = line.slice(4);
-            else if (line.startsWith("data: ")) data = line.slice(6);
-          }
-          if (id !== null) lastEventId = parseInt(id, 10);
-          if (!data) continue;
-          try { handleEvent(JSON.parse(data)); } catch {}
-        }
+    if (!ctxAlive()) return;
+    const res = await new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: "pollEvents", since: lastEventId }, (x) => resolve(x));
+    });
+    if (res && res.events) {
+      for (const ev of res.events) {
+        lastEventId = Math.max(lastEventId, ev.id);
+        handleEvent(ev);
       }
     }
-  } catch {}
+  } catch (e) { console.warn("[bridge-ext] poll err:", e.message); }
   setTimeout(pollEvents, 1500);
 }
 
