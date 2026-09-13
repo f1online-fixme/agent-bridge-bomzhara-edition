@@ -1,4 +1,4 @@
-﻿# tests/test_smoke.ps1 — приёмка этапа 1 (финал). Сервер должен быть запущен.
+# tests/test_smoke.ps1 — приёмка этапа 1 (финал). Сервер должен быть запущен.
 param(
     [string]$Base = "http://127.0.0.1:8765",
     [string]$Token = "dev-token-1"

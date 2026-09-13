@@ -11,11 +11,13 @@ import subprocess
 import time
 import hashlib
 import re
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -29,8 +31,6 @@ from server.state.journal import Journal
 from server.state.runner import TERMINAL_STATES, ExecRunner
 from server.state.store import ApprovalStore
 from server.terminal.session import TerminalSession
-
-from collections import OrderedDict
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -92,7 +92,8 @@ async def lifespan(app: FastAPI):
         print("[bridge] ВНИМАНИЕ: __BRIDGE_READY__ не получен.")
         tail = session.capture.since(max(0, len(session.capture) - 600))
         print(f"[bridge] хвост потока: {tail!r}")
-    app.state.session = session   # состояние сессии для всех эндпоинтов
+    app.state.session = session
+
     vault = SecretVault(ROOT / "config" / "secrets.yaml")
     policies = load_yaml(ROOT / "config" / "policies.yaml")
     policy = PolicyEngine(policies)
@@ -120,20 +121,12 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="agent-bridge", version="0.3.0", lifespan=lifespan)
 
-from fastapi.middleware.cors import CORSMiddleware
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://chat.z.ai"],
+    allow_origins=["https://chat.z.ai", "https://www.chat.z.ai"],
     allow_methods=["GET"],
     allow_headers=["X-Bridge-Token"],
 )
-
-def require_token(request: Request) -> None:
-    cfg = request.app.state.cfg
-    hdr = request.headers.get(cfg["auth"]["header"], "")
-    if not hmac.compare_digest(str(hdr), str(cfg["auth"]["token"])):
-        raise HTTPException(403, "bad token")
 
 
 # ---------- push-шина для расширения (этап 5.1) ----------
@@ -170,6 +163,47 @@ app.state.bus = EventBus()
 app.state.adapters: dict[str, dict] = {}
 
 
+class History:
+    """История команд для панели: append-only JSONL + in-memory хвост."""
+    def __init__(self, log_dir: Path, capacity: int = 200):
+        self._path = log_dir / "history.jsonl"
+        self._cap = capacity
+        self._items: list[dict] = []
+        self._lock = threading.Lock()
+
+    def add(self, rec: dict) -> None:
+        rec = {"ts": time.time(), **rec, "id": f"h_{int(time.time()*1000):x}"}
+        with self._lock:
+            self._items.append(rec)
+            self._items = self._items[-self._cap:]
+            try:
+                with self._path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+
+    def view(self, q: str | None = None, limit: int = 50) -> list[dict]:
+        with self._lock:
+            items = list(reversed(self._items))
+        if q:
+            ql = q.lower()
+            items = [x for x in items if ql in (x.get("raw") or "").lower()]
+        return items[:limit]
+
+    def clear_view(self) -> None:
+        with self._lock:
+            self._items = []
+
+app.state.history = History(Path(load_config()["paths"]["log_dir"]))
+
+
+def require_token(request: Request) -> None:
+    cfg = request.app.state.cfg
+    hdr = request.headers.get(cfg["auth"]["header"], "")
+    if not hmac.compare_digest(str(hdr), str(cfg["auth"]["token"])):
+        raise HTTPException(403, "bad token")
+
+
 class HeartbeatRequest(BaseModel):
     adapter: str = Field(min_length=1, max_length=32)
     selectors_ok: bool
@@ -185,7 +219,7 @@ def ext_heartbeat(req: HeartbeatRequest, _: None = Depends(require_token)):
 
 @app.get("/ext/events")
 async def ext_events(request: Request, since: int = 0, _: None = Depends(require_token)):
-    """SSE-канал событий моста для offscreen-документа расширения."""
+    """SSE-канал событий (legacy: основной канал — SW-поллинг events_since)."""
     ROTATE_SEC = 25.0
 
     async def gen():
@@ -205,6 +239,11 @@ async def ext_events(request: Request, since: int = 0, _: None = Depends(require
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/ext/events_since/{since}")
+def ext_events_since(since: int, _: None = Depends(require_token)):
+    return {"events": app.state.bus.since(max(0, since))}
 
 
 class ExecRequest(BaseModel):
@@ -287,7 +326,10 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
         if runner.records[exec_id].state in TERMINAL_STATES:
             break
         await asyncio.sleep(0.2)
-    return rec_view(runner.records[exec_id], vault)
+    view = rec_view(runner.records[exec_id], vault)
+    app.state.history.add({"raw": raw, "target": item.target_name,
+                           "state": view["state"], "exit_code": view["exit_code"]})
+    return view
 
 
 @app.get("/api/health")
@@ -296,8 +338,9 @@ def health(_: None = Depends(require_token)):
     r: ExecRunner = app.state.runner
     return {"pid": os.getpid(),
             "shell_alive": s.is_alive(), "ready": s.ready.is_set(),
-            "busy": r.busy(), "current": r.current_id, "paused": app.state.paused}
-            
+            "busy": r.busy(), "current": r.current_id, "paused": app.state.paused,
+            "events_len": app.state.bus._next_id - 1}
+
 
 @app.get("/api/state")
 def api_state(_: None = Depends(require_token)):
@@ -333,6 +376,13 @@ def api_plan(req: ExecRequest, _: None = Depends(require_token)):
     }
 
 
+def _last_active_adapter() -> str | None:
+    """Последний heartbeat-нувший адаптер — владелец панельных отчётов."""
+    if not app.state.adapters:
+        return None
+    return max(app.state.adapters.items(), key=lambda kv: kv[1]["ts"])[0]
+    
+    
 @app.post("/api/exec")
 async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
     """auto → исполнение; confirm/confirm_id → карточка; @all → карточка серии."""
@@ -349,6 +399,7 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
                                      rewritten_masked=f"{len(plan.items)} целей: " +
                                      ", ".join("@" + i.target_name for i in plan.items))
         ap.meta["plan"] = plan
+        ap.meta["adapter"] = _last_active_adapter()
         app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
                                   "raw": raw, "kind": "all",
                                   "targets": [i.target_name for i in plan.items],
@@ -360,6 +411,7 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
 
     if item.action != "auto":
         ap = app.state.approvals.add(raw, item)
+        ap.meta["adapter"] = _last_active_adapter()   # отчёты панельных карточек — последнему активному чату
         app.state.journal.append({
             "event": "approval_created", "approval_id": ap.id, "raw": raw,
             "target": item.target_name, "tier": item.tier, "action": item.action})
@@ -445,6 +497,8 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
                "bytes": len(resolved.encode("utf-8"))}
         app.state.bus.publish("file_done", path=str(dest), backup=res["backup"],
                               bytes=res["bytes"], sha256=ap.meta.get("sha256"))
+        app.state.history.add({"raw": f"@file {ap.meta['path']}", "target": "local",
+                               "state": "written", "exit_code": 0})
         app.state.journal.append({"event": "file_written", "approval_id": ap.id,
                                   "path": str(dest), "backup": res["backup"],
                                   "bytes": res["bytes"]})
@@ -483,8 +537,12 @@ def api_reject(req: RejectRequest, _: None = Depends(require_token)):
     if not ap:
         raise HTTPException(404, "unknown approval")
     app.state.pipeline.breaker.record(ap.action, True)   # решение человека
+    app.state.history.add({"raw": ap.raw,
+                           "target": ap.item.target_name if ap.item else "local",
+                           "state": "rejected"})
+    app.state.bus.publish("rejected", approval_id=ap.id, raw=ap.raw,
+                          adapter=ap.meta.get("adapter"))
     app.state.journal.append({"event": "approval_rejected", "approval_id": ap.id, "raw": ap.raw})
-    app.state.bus.publish("rejected", approval_id=ap.id, raw=ap.raw)    
     return {"rejected": ap.id}
 
 
@@ -498,7 +556,6 @@ async def api_edit(req: EditRequest, _: None = Depends(require_token)):
         raise HTTPException(422, "multi-target не поддерживается в одной карточке")
     item = plan.items[0]
     if item.action == "auto":
-        # правка человека сделала команду безопасной — исполняем как подтверждённую
         app.state.approvals.pop(req.id)
         app.state.journal.append({"event": "approval_edited", "approval_id": ap.id,
                                   "raw_old": ap.raw, "raw_new": req.raw, "became_auto": True})
@@ -515,7 +572,7 @@ def api_kill(_: None = Depends(require_token)):
     cleared = app.state.approvals.clear()
     app.state.paused = True
     app.state.journal.append({"event": "kill", "interrupted": interrupted, "cleared": cleared})
-    app.state.bus.publish("killed", interrupted=interrupted, cleared=cleared)    
+    app.state.bus.publish("killed", interrupted=interrupted, cleared=cleared)
     return {"paused": True, "interrupted": interrupted, "cleared": cleared}
 
 
@@ -531,6 +588,7 @@ async def api_term(request: Request, since: int = -1, _: None = Depends(require_
     """SSE сырого VT-потока. since=-1 → хвост 4КБ; далее Last-Event-ID → delta.
     Поток ротируется каждые ROTATE_SEC: bounded-коннект, shutdown ждёт ≤ ROTATE_SEC."""
     ROTATE_SEC = 25.0
+
     async def gen():
         raw = app.state.session.raw
         last_id = request.headers.get("last-event-id")
@@ -543,8 +601,6 @@ async def api_term(request: Request, since: int = -1, _: None = Depends(require_
             pos = max(0, len(raw) - 4096) if since < 0 else max(since, 0)
 
         if since < 0 and last_id is None:
-            # начальный хвост: выровнять начало на границу строки,
-            # чтобы не резать VT-последовательность посередине
             txt, end = raw.since_pair(pos)
             nl = txt.find("\n")
             if nl > 0:
@@ -555,7 +611,7 @@ async def api_term(request: Request, since: int = -1, _: None = Depends(require_
         while True:
             if await request.is_disconnected():
                 return
-            chunk, end = raw.since_pair(pos)     # атомарно: текст + позиция конца
+            chunk, end = raw.since_pair(pos)
             if end > pos:
                 pos = end
                 last_beat = time.monotonic()
@@ -566,6 +622,7 @@ async def api_term(request: Request, since: int = -1, _: None = Depends(require_
             if time.monotonic() > deadline:
                 return
             await asyncio.sleep(0.08)
+
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache"})
 
@@ -599,7 +656,7 @@ def api_interrupt(_: None = Depends(require_token)):
 def api_screen(lines: int = 30, _: None = Depends(require_token)):
     return {"lines": app.state.session.tail_lines(min(max(lines, 1), 200))}
 
-    
+
 @app.post("/api/file")
 def api_file(req: FileRequest, _: None = Depends(require_token)):
     """Курьерская доставка файла (MVP: только local). Всегда confirm_id."""
@@ -625,7 +682,18 @@ def api_file(req: FileRequest, _: None = Depends(require_token)):
                               "kind": "file", "raw": f"@file {p}", "target": "local",
                               "tier": "write", "action": "confirm_id"})
     return {"status": "awaiting_approval", "approval_id": ap.id, "code": ap.code,
-            "path": p, "existed": existed}    
+            "path": p, "existed": existed}
+
+
+@app.get("/api/history")
+def api_history(q: str = "", limit: int = 50, _: None = Depends(require_token)):
+    return {"items": app.state.history.view(q or None, limit)}
+
+
+@app.post("/api/history/clear")
+def api_history_clear(_: None = Depends(require_token)):
+    app.state.history.clear_view()
+    return {"cleared": True}
 
 
 class ExtCommandRequest(BaseModel):
@@ -634,21 +702,22 @@ class ExtCommandRequest(BaseModel):
     url: str = Field(default="", max_length=500)
     adapter: str = Field(default="zai", max_length=32)
 
-_ext_seen: "OrderedDict[str, None]" = OrderedDict()   # LRU-дедуп сообщений чата
+_ext_seen: "OrderedDict[tuple, None]" = OrderedDict()   # дедуп: (msg_hash, окно 90с)
 
 
 @app.post("/ext/command")
 def ext_command(req: ExtCommandRequest, request: Request, _: None = Depends(require_token)):
-    """MVP read-only: команда из чата → план в ЖУРНАЛ. Не исполняется никогда.
-    Отчёт возвращается текстом — расширение вставит его в поле ввода чата."""
+    """MVP read-only: команда из чата → план в ЖУРНАЛ. Не исполняется никогда."""
     origin = request.headers.get("origin", "")
     if not origin.startswith("chrome-extension://"):
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
 
-    if req.msg_hash in _ext_seen:
+    import time as _t
+    key = (req.msg_hash, int(_t.time() // 90))
+    if key in _ext_seen:
         return {"ok": True, "duplicate": True}
-    _ext_seen[req.msg_hash] = None
-    while len(_ext_seen) > 200:
+    _ext_seen[key] = None
+    while len(_ext_seen) > 400:
         _ext_seen.popitem(last=False)
 
     plan = app.state.pipeline.plan(req.raw.strip())
@@ -673,24 +742,27 @@ def ext_command(req: ExtCommandRequest, request: Request, _: None = Depends(requ
         reply = "[bridge] план пуст — цель не распознана"
     return {"ok": True, "duplicate": False, "reply_text": reply}
 
-    
+
 class ExtExecRequest(ExtCommandRequest):
     wait_seconds: int = Field(default=45, ge=0, le=60)
 
 
 @app.post("/ext/exec")
 async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(require_token)):
-    """Команда из чата → полный цикл. auto → исполнение + отчёт; иначе карточка."""
+    """Команда из чата → полный цикл. auto → исполнение + отчёт; иначе карточка.
+    Дедуп: то же сообщение в 90-секундном окне = дубль; позже — осознанный повтор."""
     origin = request.headers.get("origin", "")
     if not origin.startswith("chrome-extension://"):
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
     if app.state.paused:
         return {"ok": False, "reply_text": "[bridge] ⏸ пауза (kill switch) — /api/resume"}
 
-    if req.msg_hash in _ext_seen:
+    import time as _t
+    key = (req.msg_hash, int(_t.time() // 90))
+    if key in _ext_seen:
         return {"ok": True, "duplicate": True}
-    _ext_seen[req.msg_hash] = None
-    while len(_ext_seen) > 200:
+    _ext_seen[key] = None
+    while len(_ext_seen) > 400:
         _ext_seen.popitem(last=False)
 
     raw = req.raw.strip()
@@ -753,7 +825,7 @@ async def _wait_terminal(runner, exec_id: str, wait_seconds: int):
         if runner.records[exec_id].state in TERMINAL_STATES:
             break
         await _aio.sleep(0.2)
-    return runner.records[exec_id]    
+    return runner.records[exec_id]
 
 
 class ExtFileRequest(BaseModel):
@@ -787,12 +859,7 @@ def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_to
     app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
                               "kind": "file", "raw": f"@file {p}", "target": "local",
                               "tier": "write", "action": "confirm_id", "source": "ext"})
-    return {"ok": True, "approval_id": ap.id, "code": ap.code, "path": p, "existed": existed}    
-
-
-@app.get("/ext/events_since/{since}")
-def ext_events_since(since: int, _: None = Depends(require_token)):
-    return {"events": app.state.bus.since(max(0, since))}    
+    return {"ok": True, "approval_id": ap.id, "code": ap.code, "path": p, "existed": existed}
 
 
 # ВАЖНО: catch-all mount обязан быть ПОСЛЕДНИМ маршрутом в файле —

@@ -76,15 +76,21 @@ setInterval(() => {
 
 function extractCommands(msgEl) {
   const out = [];
+  // DOM-ветка: блочные code (zai: без codespan; gpt: только внутри pre)
   for (const b of ADAPTER.blocks(msgEl)) {
     if (b.startsWith("@file ")) continue;            // file-канал: только панель
-    if (/^@[a-z0-9_]+\s/i.test(b)) out.push({ kind: "cmd", body: b });
+    if (/^@[a-z0-9_]+\s/i.test(b) && !b.includes("\n")) {
+      // отсекаем декоратор-стиль: @app( — скобка СРАЗУ после цели (без пробела);
+      // легитимные PS-команды вида "@local (Get-Content ...)" имеют пробел — проходят
+      if (!/^@[a-z0-9_]+\(/i.test(b)) out.push({ kind: "cmd", body: b });
+    }
   }
-  if (!out.length) {                                  // строковый fallback
+  // строковый fallback: однострочные @-команды из текста
+  if (!out.length) {
     for (const ln of (msgEl.innerText || "").split("\n").map((s) => s.trim())) {
-      if (ln.startsWith("@file ")) continue;          // и тут не глотаем
+      if (ln.startsWith("@file ")) continue;
       if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
-      if (/^@[a-z0-9_]+\s*\(/i.test(ln)) continue;
+      if (/^@[a-z0-9_]+\(/i.test(ln)) continue;      // тот же гард: слитная скобка = мусор
       if (ln.length > 2000) continue;
       out.push({ kind: "cmd", body: ln });
     }
@@ -94,23 +100,36 @@ function extractCommands(msgEl) {
 
 let lastHash = "", prevText = "", stableTicks = 0, busy = false;
 
-async function dispatchCmd(body, msgHash) {
+async function dispatchCmd(body, msgHash, retry = 0) {
   busy = true;
   try {
+    let wait = 0;
+    while (!BRIDGE_TOKEN && wait < 15000 && ctxAlive()) {
+      await new Promise((x) => setTimeout(x, 500)); wait += 500;
+    }
+    if (!ctxAlive()) return;
     let res = null;
     try {
-	  if (!ctxAlive()) { busy = false; return; }
       res = await chrome.runtime.sendMessage({
         type: "extCommand", exec: true,
         payload: { raw: body, msg_hash: msgHash, url: location.href, adapter: ADAPTER.name, wait_seconds: 45 },
       });
     } catch (e) {
       console.error("[bridge-ext] SW недоступен:", e.message);
+      lastHash = "";
       fillInput(ADAPTER.input(), "[bridge] ✗ SW не ответил: " + e.message);
       return;
     }
-    if (!res) { console.warn("[bridge-ext] SW вернул пусто"); return; }
-    if (res.duplicate) { console.log("[bridge-ext] дубль"); return; }
+    if (!res) { console.warn("[bridge-ext] SW вернул пусто — hash освобождён"); lastHash = ""; return; }
+    if (res.duplicate) {
+      retry = (retry || 0) + 1;
+      if (retry <= 3) {
+        console.log("[bridge-ext] дубль — осознанный повтор #" + retry);
+        return dispatchCmd(body, msgHash + "|r" + retry, retry);
+      }
+      console.warn("[bridge-ext] повторы исчерпаны");
+      return;
+    }
     console.log("[bridge-ext] ответ:", res);
     if (res.reply_text) fillInput(ADAPTER.input(), res.reply_text);
   } finally { busy = false; }
@@ -138,8 +157,10 @@ let lastEventId = 0;
 const seenEvents = new Set();
 
 async function pollEvents() {
-  console.log("[bridge-ext] poll tick, token:", BRIDGE_TOKEN ? "есть" : "НЕТ");
-  while (!BRIDGE_TOKEN) { await new Promise((x) => setTimeout(x, 1000)); if (!ctxAlive()) return; }
+  while (!BRIDGE_TOKEN) {
+    if (!ctxAlive()) return;
+    await new Promise((x) => setTimeout(x, 1000));
+  }
   try {
     if (!ctxAlive()) return;
     const res = await new Promise((resolve) => {
@@ -150,6 +171,8 @@ async function pollEvents() {
         lastEventId = Math.max(lastEventId, ev.id);
         handleEvent(ev);
       }
+    } else if (res && res.error) {
+      console.warn("[bridge-ext] poll err:", res.error);
     }
   } catch (e) { console.warn("[bridge-ext] poll err:", e.message); }
   setTimeout(pollEvents, 1500);
