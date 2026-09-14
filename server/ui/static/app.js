@@ -1,6 +1,6 @@
-/* agent-bridge panel — v14
-   v14: бейджи всех адаптеров, терминал-ресинхрон по stream_len. */
-console.log("[bridge] app.js v14");
+/* agent-bridge panel — v18
+   v18: UI «История» с graceful-guard'ами; остальное — как v14/v15. */
+console.log("[bridge] app.js v18");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -153,7 +153,6 @@ async function pollState() {
   $("#b-paused").classList.toggle("hidden", !d.paused);
   $("#btn-resume").classList.toggle("hidden", !d.paused);
   renderPending(d.pending);
-  renderRecent(d.recent);
   const ads = d.adapters || {};
   const ab = $("#b-adapter");
   if (ab) {
@@ -241,11 +240,13 @@ function renderPending(list) {
           r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
       }
       if (r.ok) delete typedBuf[p.id];
-      pollState();
+      renderHistory();
+      pollState();	  
     };
     card.querySelector(".do-reject").onclick = async () => {
       await api("POST", "/api/reject", { id: p.id });
       delete typedBuf[p.id];
+      renderHistory();
       pollState();
     };
     const eBtn = card.querySelector(".do-edit");
@@ -275,14 +276,32 @@ function renderPending(list) {
   }
 }
 
-function renderRecent(list) {
-  $("#recent").innerHTML = list.map((r) =>
-    `<div class="recent"><span class="st ${esc(r.state)}">${esc(r.state)}</span> <span class="rc">${r.exit_code ?? "-"}</span> <code>${esc(r.command)}</code></div>`
+// ---------- история ----------
+let histTimer = null;
+
+async function renderHistory() {
+  const box = $("#history");
+  const qEl = $("#hist-q");
+  if (!box || !qEl) return;
+  const q = qEl.value.trim();
+  const r = await api("GET", "/api/history?q=" + encodeURIComponent(q) + "&limit=30");
+  if (!r.ok) return;
+  const items = r.data.items || [];
+  $("#hist-count").textContent = items.length ? `(${items.length})` : "";
+  box.innerHTML = items.map((x) =>
+    `<div class="recent"><button class="do-replay" title="Повторить" data-raw="${esc(x.raw)}">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code>${esc(x.raw)}</code></div>`
   ).join("") || '<div class="empty">пусто</div>';
+  box.querySelectorAll(".do-replay").forEach((b) => {
+    b.onclick = () => {
+      $("#raw-input").value = b.dataset.raw;
+      $("#btn-plan").click();
+    };
+  });
 }
 
 // ---------- форма команды ----------
 let plannedRaw = null;
+
  $("#btn-plan").onclick = async () => {
   const raw = $("#raw-input").value.trim();
   const r = await api("POST", "/api/plan", { raw });
@@ -298,10 +317,13 @@ let plannedRaw = null;
     (r.data.issues.length ? `<div class="issues">${esc(JSON.stringify(r.data.issues))}</div>` : "");
   $("#btn-send").classList.toggle("hidden", !!r.data.issues.length);
 };
+
  $("#btn-send").onclick = async () => {
   const r = await api("POST", "/api/exec", { raw: plannedRaw, wait_seconds: 15 });
   $("#plan-view").innerHTML += `<div class="msg">${r.ok ? esc(JSON.stringify(r.data)) : "HTTP " + r.status + ": " + esc(JSON.stringify(r.data))}</div>`;
-  pollState();
+  renderHistory();
+  pollState();  
+  
 };
 
 // ---------- доставка файла ----------
@@ -342,3 +364,23 @@ initTerm();
 if (token) startStream();
 pollState();
 setInterval(pollState, 1000);
+
+// история: троттлинг 5с + поиск + очистка (только если UI присутствует)
+if ($("#hist-q") && $("#btn-hclear")) {
+  setInterval(() => {
+    const now = Date.now();
+    if (!window._histTick || now - window._histTick > 5000) {
+      window._histTick = now;
+      renderHistory();
+    }
+  }, 5000);
+  $("#hist-q").addEventListener("input", () => {
+    clearTimeout(histTimer);
+    histTimer = setTimeout(renderHistory, 300);
+  });
+  $("#btn-hclear").onclick = async () => {
+    await api("POST", "/api/history/clear");
+    renderHistory();
+  };
+  renderHistory();
+}

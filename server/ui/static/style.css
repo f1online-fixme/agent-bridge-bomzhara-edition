@@ -47,3 +47,5 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .modal { background:var(--card); padding:20px; border-radius:10px; width:320px; }
 .plan-item pre { background:#0c0c0c; padding:6px; border-radius:6px; white-space:pre-wrap; word-break:break-all; font-size:12px; margin:4px 0; }
 .err-text { color: var(--err); font-size: 12px; margin: 6px 0; }
+.recent .do-replay { padding: 0 6px; margin-right: 6px; background: #2a2a30; color: var(--fg); border-radius: 4px; cursor: pointer; }
+.recent .do-replay:hover { background: var(--accent); color: #fff; }
