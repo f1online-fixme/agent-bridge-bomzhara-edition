@@ -7,12 +7,12 @@ from dataclasses import dataclass
 MAX_LEN = 4000
 
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_DECORATIVE_RE = re.compile(r"[→←✓✗⚠]")
 _FOREVER: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(tail|journalctl|docker\s+logs|kubectl\s+logs)\b[^|;&]*\s(?:-f|--follow)\b"), "infinite -f"),
     (re.compile(r"^\s*watch\s"), "watch"),
     (re.compile(r"^\s*(top|htop|less|more)\b"), "interactive TUI"),
 ]
-
 
 @dataclass
 class Issue:
@@ -63,6 +63,10 @@ def validate(command: str) -> list[Issue]:
         issues.append(Issue("too_long", f"> {MAX_LEN} символов"))
     if _CTRL_RE.search(command):
         issues.append(Issue("control_chars", "control-символы запрещены"))
+    if _DECORATIVE_RE.search(command):
+        issues.append(Issue("decorative",
+                            "команда содержит пояснительные символы (стрелки/эмодзи) — "
+                            "вероятно, это текст из чата, а не команда"))
     for seg in _segments(command):
         s = seg.strip()
         first = s.split(" ", 1)[0] if s else ""

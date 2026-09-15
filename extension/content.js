@@ -80,9 +80,12 @@ function extractCommands(msgEl) {
   for (const b of ADAPTER.blocks(msgEl)) {
     if (b.startsWith("@file ")) continue;            // file-канал: только панель
     if (/^@[a-z0-9_]+\s/i.test(b) && !b.includes("\n")) {
-      // отсекаем декоратор-стиль: @app( — скобка СРАЗУ после цели (без пробела);
-      // легитимные PS-команды вида "@local (Get-Content ...)" имеют пробел — проходят
-      if (!/^@[a-z0-9_]+\(/i.test(b)) out.push({ kind: "cmd", body: b });
+      // декоратор-стиль: @app( — скобка СРАЗУ после цели (без пробела)
+      if (/^@[a-z0-9_]+\(/i.test(b)) continue;
+      // декоративные символы/хвосты-пояснения = строка из текста, не команда
+      if (/[→←✓✗⚠]/.test(b)) continue;
+      if (/;\s*$/.test(b)) continue;
+      out.push({ kind: "cmd", body: b });
     }
   }
   // строковый fallback: однострочные @-команды из текста
@@ -90,8 +93,10 @@ function extractCommands(msgEl) {
     for (const ln of (msgEl.innerText || "").split("\n").map((s) => s.trim())) {
       if (ln.startsWith("@file ")) continue;
       if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
-      if (/^@[a-z0-9_]+\(/i.test(ln)) continue;      // тот же гард: слитная скобка = мусор
+      if (/^@[a-z0-9_]+\(/i.test(ln)) continue;      // слитная скобка = декоратор
       if (ln.length > 2000) continue;
+      if (/[→←✓✗⚠]/.test(ln)) continue;             // стрелки/эмодзи = пояснение
+      if (/;\s*$/.test(ln)) continue;                // пояснительный хвост после ;
       out.push({ kind: "cmd", body: ln });
     }
   }

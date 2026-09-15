@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="ru">
+
 <head>
 <meta charset="utf-8">
 <title>agent-bridge</title>
@@ -8,6 +9,7 @@
 <link rel="stylesheet" href="/style.css?v=18">
 </head>
 <body>
+
 <header>
   <div class="brand">agent-bridge</div>
   <span id="ver" class="badge">v18</span>
@@ -21,6 +23,7 @@
   <button id="btn-resume" class="primary hidden">▶ Продолжить</button>
   <button id="btn-kill" class="danger">⛔ STOP</button>
 </header>
+
 <main>
   <section id="left">
     <div id="terminal"></div>
@@ -28,39 +31,28 @@
   </section>
   <section id="right">
     <div class="card">
-      <h3>Команда (raw)</h3>
-      <input id="raw-input" placeholder="@vps_1 ufw status verbose">
-      <div class="row">
-        <button id="btn-plan">План</button>
-        <button id="btn-send" class="primary hidden">Отправить</button>
-      </div>
-      <div id="plan-view" class="hidden"></div>
-    </div>
-
-    <div class="card">
-      <h3>Доставка файла (@file)</h3>
-      <input id="file-path" placeholder="C:\path\to\file.txt">
-      <textarea id="file-content" rows="8" placeholder="содержимое файла целиком"></textarea>
+      <h3>Выполнение</h3>
+      <input id="command-input" placeholder="@vps_1 ufw status verbose — или — файл из буфера">
+      <textarea id="file-content" rows="6" class="hidden" placeholder="содержимое файла"></textarea>
       <div class="row">
         <button id="btn-clip">Из буфера</button>
-        <button id="btn-file" class="primary">Отправить файл</button>
-        <span id="file-msg" class="msg"></span>
+        <button id="btn-run" class="primary">Выполнить</button>
+        <span id="run-msg" class="msg"></span>
       </div>
     </div>
-
+    <div class="card">
+      <h3>Подтверждения <span id="pending-count" class="dim"></span></h3>
+      <div id="approvals"><div class="empty">пусто</div></div>
+    </div>	
     <div class="card">
       <h3>История <span id="hist-count" class="dim"></span>
         <button id="btn-hclear" style="float:right">Очистить</button></h3>
       <input id="hist-q" placeholder="поиск по командам...">
       <div id="history"></div>
     </div>
-
-    <div class="card">
-      <h3>Подтверждения <span id="pending-count" class="dim"></span></h3>
-      <div id="approvals"><div class="empty">пусто</div></div>
-    </div>
   </section>
 </main>
+
 <div id="token-overlay" class="overlay hidden">
   <div class="modal">
     <h3>Токен моста</h3>

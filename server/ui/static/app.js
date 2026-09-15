@@ -1,12 +1,15 @@
-/* agent-bridge panel — v18
-   v18: UI «История» с graceful-guard'ами; остальное — как v14/v15. */
-console.log("[bridge] app.js v18");
+/* agent-bridge panel — v19
+   v19: единая карточка «Выполнение» (команда + @file из буфера),
+   автоочистка полей после успеха, цветные бордеры карточек
+   (жёлтый = клик, красный = пин). Остальное — v18. */
+console.log("[bridge] app.js v19");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
 try { token = localStorage.getItem("bridge_token") || ""; } catch {}
 let term = null;
 let streaming = false;
+let filePathHidden = "";   // путь файла из буфера (до отправки)
 
 // ---------- API ----------
 async function api(method, path, body) {
@@ -192,7 +195,7 @@ function renderPending(list) {
     const editBlock = isFile ? "" :
       '<div class="edit-area hidden"><textarea rows="3"></textarea><button class="do-save">Сохранить план</button></div>';
     const card = document.createElement("div");
-    card.className = "approval " + p.action;
+    card.className = "approval " + (p.action === "confirm_id" ? "pin-required" : "click-only");
     card.dataset.aprId = p.id;
     card.dataset.created = p.created;
     card.innerHTML = `
@@ -233,7 +236,7 @@ function renderPending(list) {
       const typed = typedEl ? typedEl.value : null;
       const r = await api("POST", "/api/approve", { id: p.id, typed, wait_seconds: 20 });
       if (r.ok && isFile) {
-        $("#file-msg").textContent = "✓ записан: " + r.data.written +
+        $("#run-msg").textContent = "✓ записан: " + r.data.written +
           " (" + r.data.bytes + " B" + (r.data.backup ? ", бэкап " + r.data.backup : "") + ")";
       } else {
         card.querySelector(".msg").textContent =
@@ -241,7 +244,7 @@ function renderPending(list) {
       }
       if (r.ok) delete typedBuf[p.id];
       renderHistory();
-      pollState();	  
+      pollState();
     };
     card.querySelector(".do-reject").onclick = async () => {
       await api("POST", "/api/reject", { id: p.id });
@@ -293,59 +296,69 @@ async function renderHistory() {
   ).join("") || '<div class="empty">пусто</div>';
   box.querySelectorAll(".do-replay").forEach((b) => {
     b.onclick = () => {
-      $("#raw-input").value = b.dataset.raw;
-      $("#btn-plan").click();
+      filePathHidden = "";
+      $("#file-content").value = "";
+      $("#command-input").value = b.dataset.raw;
+      $("#command-input").focus();
     };
   });
 }
 
-// ---------- форма команды ----------
-let plannedRaw = null;
-
- $("#btn-plan").onclick = async () => {
-  const raw = $("#raw-input").value.trim();
-  const r = await api("POST", "/api/plan", { raw });
-  const v = $("#plan-view");
-  v.classList.remove("hidden");
-  if (!r.ok) { v.innerHTML = `<div class="issues">${esc(JSON.stringify(r.data))}</div>`; $("#btn-send").classList.add("hidden"); return; }
-  plannedRaw = raw;
-  const isSeries = r.data.items.length > 1;
-  v.innerHTML = (isSeries ? '<div class="msg">серия @all — после подтверждения цели исполнятся последовательно</div>' : "") +
-    r.data.items.map((i) =>
-      `<div class="plan-item"><b>@${esc(i.target)}</b> <span class="badge act-${esc(i.action)}">${esc(i.tier)}→${esc(i.action)}</span><pre>${esc(i.rewritten)}</pre><span class="rule">${esc(i.rule)}</span></div>`
-    ).join("") +
-    (r.data.issues.length ? `<div class="issues">${esc(JSON.stringify(r.data.issues))}</div>` : "");
-  $("#btn-send").classList.toggle("hidden", !!r.data.issues.length);
-};
-
- $("#btn-send").onclick = async () => {
-  const r = await api("POST", "/api/exec", { raw: plannedRaw, wait_seconds: 15 });
-  $("#plan-view").innerHTML += `<div class="msg">${r.ok ? esc(JSON.stringify(r.data)) : "HTTP " + r.status + ": " + esc(JSON.stringify(r.data))}</div>`;
-  renderHistory();
-  pollState();  
-  
-};
-
-// ---------- доставка файла ----------
- $("#btn-file").onclick = async () => {
-  const path = $("#file-path").value.trim();
+// ---------- выполнение (единая карточка) ----------
+async function runCommand() {
+  const msg = $("#run-msg");
+  const cmdInput = $("#command-input");
   const content = $("#file-content").value;
-  $("#file-msg").textContent = "…";
-  const r = await api("POST", "/api/file", { target: "local", path, content });
-  $("#file-msg").textContent = r.ok ? "ждёт подтверждения → карточка справа"
-                                    : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
+
+  // ФАЙЛ: контент заполнен (из буфера)
+  if (content.trim()) {
+    if (!filePathHidden) { msg.textContent = "файл без пути — вставь @file из буфера"; return; }
+    msg.textContent = "…";
+    const r = await api("POST", "/api/file", { target: "local", path: filePathHidden, content });
+    msg.textContent = r.ok ? "ждёт карточки → пин в панели"
+                           : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
+    if (r.ok) {
+      cmdInput.value = "";
+      $("#file-content").value = "";
+      filePathHidden = "";
+    }
+    pollState();
+    return;
+  }
+
+  // КОМАНДА
+  const raw = cmdInput.value.trim();
+  if (!raw) { msg.textContent = "пусто"; return; }
+  msg.textContent = "…";
+  const r = await api("POST", "/api/exec", { raw, wait_seconds: 15 });
+  msg.textContent = r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
+  if (r.ok) cmdInput.value = "";          // автоочистка после успешной отправки
+  renderHistory();
   pollState();
-};
+}
+
+ $("#btn-run").onclick = runCommand;
+ $("#command-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runCommand(); }
+});
 
  $("#btn-clip").onclick = async () => {
-  const msg = $("#file-msg");
+  const msg = $("#run-msg");
   try {
     const text = await navigator.clipboard.readText();
+    // @file-блок из буфера?
     const m = text.match(/^@file[ \t]+(.+)[\r\n]+([\s\S]*)$/);
-    if (!m) { msg.textContent = "в буфере нет @file-блока"; return; }
-    $("#file-path").value = m[1].trim();
-    $("#file-content").value = m[2];
-    msg.textContent = "из буфера: " + m[1].trim() + " — проверь и жми «Отправить файл»";
+    if (m) {
+      filePathHidden = m[1].trim();
+      $("#file-content").value = m[2];
+      msg.textContent = "файл: " + filePathHidden + " — «Выполнить» отправит карточку";
+      return;
+    }
+    // команда (первая @-строка или весь текст)
+    const line = text.split("\n").map((s) => s.trim())
+      .find((s) => /^@[a-z0-9_]+\s/i.test(s)) || text.trim();
+    $("#command-input").value = line;
+    msg.textContent = "команда из буфера — «Выполнить»";
   } catch (e) {
     msg.textContent = "буфер недоступен: " + e.message + " (кликни по странице и повтори)";
   }
@@ -365,7 +378,7 @@ if (token) startStream();
 pollState();
 setInterval(pollState, 1000);
 
-// история: троттлинг 5с + поиск + очистка (только если UI присутствует)
+// история: троттлинг 5с + поиск + очистка
 if ($("#hist-q") && $("#btn-hclear")) {
   setInterval(() => {
     const now = Date.now();

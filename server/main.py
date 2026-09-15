@@ -164,12 +164,27 @@ app.state.adapters: dict[str, dict] = {}
 
 
 class History:
-    """История команд для панели: append-only JSONL + in-memory хвост."""
+    """История команд для панели: append-only JSONL + in-memory хвост,
+    загружаемый при старте (переживает перезапуски сервера)."""
     def __init__(self, log_dir: Path, capacity: int = 200):
         self._path = log_dir / "history.jsonl"
         self._cap = capacity
         self._items: list[dict] = []
         self._lock = threading.Lock()
+        try:
+            if self._path.exists():
+                with self._path.open("r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            self._items.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            continue
+                self._items = self._items[-self._cap:]
+        except OSError as e:
+            print(f"[bridge] History: не удалось прочитать {self._path}: {e}")
 
     def add(self, rec: dict) -> None:
         rec = {"ts": time.time(), **rec, "id": f"h_{int(time.time()*1000):x}"}
@@ -400,6 +415,8 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
                                      ", ".join("@" + i.target_name for i in plan.items))
         ap.meta["plan"] = plan
         ap.meta["adapter"] = _last_active_adapter()
+        app.state.history.add({"raw": raw, "target": ", ".join("@" + i.target_name for i in plan.items),
+                               "state": "awaiting", "action": "series"})
         app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
                                   "raw": raw, "kind": "all",
                                   "targets": [i.target_name for i in plan.items],
@@ -412,6 +429,8 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
     if item.action != "auto":
         ap = app.state.approvals.add(raw, item)
         ap.meta["adapter"] = _last_active_adapter()   # отчёты панельных карточек — последнему активному чату
+        app.state.history.add({"raw": raw, "target": item.target_name,
+                               "state": "awaiting", "action": item.action})
         app.state.journal.append({
             "event": "approval_created", "approval_id": ap.id, "raw": raw,
             "target": item.target_name, "tier": item.tier, "action": item.action})
@@ -678,6 +697,8 @@ def api_file(req: FileRequest, _: None = Depends(require_token)):
     )
     ap.content = req.content
     ap.meta = {"path": p, "existed": existed, "sha256": sha}
+    app.state.history.add({"raw": f"@file {p}", "target": "local",
+                           "state": "awaiting", "action": "confirm_id"})
     app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
                               "kind": "file", "raw": f"@file {p}", "target": "local",
                               "tier": "write", "action": "confirm_id"})
@@ -808,6 +829,8 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
     tripped_txt = f" (circuit breaker: {tripped})" if tripped else ""
     ap = app.state.approvals.add(raw, item)
     ap.meta["adapter"] = req.adapter
+    app.state.history.add({"raw": raw, "target": item.target_name,
+                           "state": "awaiting", "action": item.action})
     app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
                               "raw": raw, "target": item.target_name,
                               "tier": item.tier, "action": item.action,
@@ -856,6 +879,8 @@ def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_to
     )
     ap.content = req.content
     ap.meta = {"path": p, "existed": existed, "sha256": sha}
+    app.state.history.add({"raw": f"@file {p}", "target": "local",
+                           "state": "awaiting", "action": "confirm_id"})
     app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
                               "kind": "file", "raw": f"@file {p}", "target": "local",
                               "tier": "write", "action": "confirm_id", "source": "ext"})

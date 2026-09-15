@@ -49,3 +49,5 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .err-text { color: var(--err); font-size: 12px; margin: 6px 0; }
 .recent .do-replay { padding: 0 6px; margin-right: 6px; background: #2a2a30; color: var(--fg); border-radius: 4px; cursor: pointer; }
 .recent .do-replay:hover { background: var(--accent); color: #fff; }
+.approval.pin-required { border: 2px solid var(--err); box-shadow: 0 0 8px rgba(255,100,100,.15); }
+.approval.click-only { border: 2px solid #c9a227; box-shadow: 0 0 6px rgba(230,200,100,.12); }
