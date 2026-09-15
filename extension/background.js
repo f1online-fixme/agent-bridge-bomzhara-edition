@@ -1,5 +1,22 @@
 const BRIDGE = "http://127.0.0.1:8765";
 
+// авто-подхват токена при старте SW и при отсутствии в storage
+async function ensureToken() {
+  const { bridge_token } = await chrome.storage.local.get("bridge_token");
+  if (bridge_token) return bridge_token;
+  try {
+    const r = await fetch(BRIDGE + "/api/boot");
+    const d = await r.json().catch(() => ({}));
+    if (d.token) {
+      await chrome.storage.local.set({ bridge_token: d.token });
+      console.log("[bg] токен авто-подхвачен с сервера");
+      return d.token;
+    }
+  } catch {}
+  return "";
+}
+ensureToken();
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "getToken") {
     chrome.storage.local.get("bridge_token").then(({ bridge_token }) => sendResponse({ token: bridge_token || "" }));
@@ -8,7 +25,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "extCommand" || msg.type === "extFile") {
     (async () => {
       try {
-        const { bridge_token } = await chrome.storage.local.get("bridge_token");
+        let bridge_token = await chrome.storage.local.get("bridge_token").then(x => x.bridge_token);
+        if (!bridge_token) bridge_token = await ensureToken();
         if (!bridge_token) { sendResponse({ ok: false, reply_text: "[bridge] токен не задан — popup → Apply" }); return; }
         const endpoint = msg.type === "extFile" ? "/ext/file" : (msg.exec ? "/ext/exec" : "/ext/command");
         const r = await fetch(BRIDGE + endpoint, {

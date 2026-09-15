@@ -1,8 +1,8 @@
-/* agent-bridge panel — v19
-   v19: единая карточка «Выполнение» (команда + @file из буфера),
+/* agent-bridge panel — v22
+   v22: единая карточка «Выполнение» (команда + @file из буфера),
    автоочистка полей после успеха, цветные бордеры карточек
-   (жёлтый = клик, красный = пин). Остальное — v18. */
-console.log("[bridge] app.js v19");
+   (жёлтый = клик, красный = пин). Остальное — v22. */
+console.log("[bridge] app.js v22");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -25,16 +25,27 @@ async function api(method, path, body) {
 }
 
 // ---------- токен ----------
+function setTokenBadge(state) {
+  const ab = $("#b-token");
+  if (!ab) return;
+  if (state === "ok") badge(ab, "токен: есть ✓", "ok");
+  else if (state === "none") badge(ab, "токен: нет", "err");
+  else badge(ab, "токен: ?", "warn");
+}
+
 function showToken() {
+  setTokenBadge("none");
   const ov = $("#token-overlay");
   ov.classList.remove("hidden");
   ov.style.display = "flex";
   $("#token-input").focus();
 }
+
 function hideToken() {
   const ov = $("#token-overlay");
   ov.classList.add("hidden");
   ov.style.display = "none";
+  setTokenBadge("ok");
 }
 
 async function saveToken() {
@@ -50,10 +61,11 @@ async function saveToken() {
   token = v;
   try { localStorage.setItem("bridge_token", token); } catch {}
   console.log("[bridge] токен принят, закрываю модалку");
-  hideToken();
+  hideToken();                    // сам ставит бейдж ok
   startStream();
   pollState();
 }
+
  $("#token-save").onclick = saveToken;
  $("#token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
 
@@ -138,9 +150,19 @@ function updateAges(box) {
 }
 
 async function pollState() {
+  if (!token) return;                 // токен ещё подхватывается (bootstrap рулит)
+
   const st = await api("GET", "/api/state");
-  if (st.status === 403) { token = ""; showToken(); return; }
+  if (st.status === 403) {
+    // токен протух/сменён: молча сбросить — bootstrap-интервал подхватит новый через /api/boot
+    token = "";
+    streaming = false;
+    lastTermId = null;                // сервер мог перезапуститься — ресинхрон терминала
+    return;
+  }
   if (!st.ok) return;
+  setTokenBadge(token ? "ok" : "none");
+
   const d = st.data;
   if (d.term && d.term.stream_len !== undefined && lastTermId > d.term.stream_len) {
     lastTermId = null;
@@ -374,8 +396,29 @@ async function runCommand() {
 
 // ---------- старт ----------
 initTerm();
-if (token) startStream();
-pollState();
+setTokenBadge(token ? "ok" : "none");
+
+async function bootstrap() {
+  if (!token) {
+    try {
+      const r = await fetch("/api/boot");
+      const d = await r.json().catch(() => ({}));
+      if (d.token) {
+        token = d.token;
+        try { localStorage.setItem("bridge_token", token); } catch {}
+        console.log("[bridge] токен авто-подхвачен");
+        setTokenBadge("ok");
+      } else { showToken(); return; }
+    } catch (e) { console.warn("[bridge] boot fail:", e.message); showToken(); return; }
+  } else {
+    setTokenBadge("ok");
+  }
+  startStream();
+  pollState();
+  renderHistory();
+}
+bootstrap();
+setInterval(bootstrap, 5000);
 setInterval(pollState, 1000);
 
 // история: троттлинг 5с + поиск + очистка

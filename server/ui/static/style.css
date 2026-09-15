@@ -8,7 +8,7 @@ header { display:flex; gap:10px; align-items:center; padding:8px 14px; backgroun
 .badge.ok { background:#1d3a1f; color:var(--ok); }
 .badge.warn { background:#3a3013; color:var(--warn); }
 .badge.err { background:#42191b; color:var(--err); }
-.hidden { display:none; }
+.hidden { display: none !important; }
 main { display:grid; grid-template-columns:1fr 430px; gap:12px; padding:12px; }
 #terminal { background:#0c0c0c; border-radius:8px; padding:6px; min-height:78vh; }
 #term-fallback { margin:0; white-space:pre-wrap; color:#ccc; max-height:78vh; overflow:auto; }

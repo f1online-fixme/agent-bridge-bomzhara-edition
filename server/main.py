@@ -347,6 +347,20 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
     return view
 
 
+@app.get("/api/boot")
+def api_boot(request: Request):
+    """Токен для same-origin панели (авто-подхват). Только same-origin:
+    CORS-allowlist даёт chat.z.ai GET-доступ, поэтому origin проверяем явно —
+    иначе страница чата могла бы вычитать токен моста."""
+    origin = request.headers.get("origin", "")
+    referer = request.headers.get("referer", "")
+    if origin and origin != f"http://127.0.0.1:8765" and origin != f"http://localhost:8765":
+        raise HTTPException(403, "boot: only same-origin")
+    if referer and not referer.startswith("http://127.0.0.1:8765") and not referer.startswith("http://localhost:8765"):
+        raise HTTPException(403, "boot: only same-origin")
+    return {"token": app.state.cfg["auth"]["token"]}
+
+
 @app.get("/api/health")
 def health(_: None = Depends(require_token)):
     s: TerminalSession = app.state.session
