@@ -139,6 +139,7 @@ function esc(s) { const d = document.createElement("div"); d.textContent = s ?? 
 
 let pendingSig = "";
 const typedBuf = {};
+const historyStore = {};   // id -> raw команда
 
 function updateAges(box) {
   const now = Date.now() / 1000;
@@ -166,6 +167,7 @@ async function pollState() {
   const d = st.data;
   if (d.term && d.term.stream_len !== undefined && lastTermId > d.term.stream_len) {
     lastTermId = null;
+    if (term && term.reset) { term.reset(); term.writeln("[bridge] сервер перезапущен — сессия новая"); }
   }
   if (d.term && term && term.resize && (term.cols !== d.term.cols || term.rows !== d.term.rows)) {
     term.resize(d.term.cols, d.term.rows);
@@ -313,14 +315,15 @@ async function renderHistory() {
   if (!r.ok) return;
   const items = r.data.items || [];
   $("#hist-count").textContent = items.length ? `(${items.length})` : "";
-  box.innerHTML = items.map((x) =>
-    `<div class="recent"><button class="do-replay" title="Повторить" data-raw="${esc(x.raw)}">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code>${esc(x.raw)}</code></div>`
-  ).join("") || '<div class="empty">пусто</div>';
+  box.innerHTML = items.map((x) => {
+    historyStore[x.id] = x.raw;
+    return `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Повторить">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code>${esc(x.raw)}</code></div>`;
+  }).join("") || '<div class="empty">пусто</div>';
   box.querySelectorAll(".do-replay").forEach((b) => {
     b.onclick = () => {
-      filePathHidden = "";
-      $("#file-content").value = "";
-      $("#command-input").value = b.dataset.raw;
+      const raw = historyStore[b.dataset.hid];
+      if (!raw) return;
+      $("#command-input").value = raw;
       $("#command-input").focus();
     };
   });

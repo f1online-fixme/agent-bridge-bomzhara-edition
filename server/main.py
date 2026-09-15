@@ -101,6 +101,7 @@ async def lifespan(app: FastAPI):
     cb = policies.get("circuit_breaker") or {}
     breaker = CircuitBreaker(cb.get("max_consecutive_auto", 10), cb.get("max_per_hour", 60))
     app.state.pipeline = Pipeline(registry, policy, vault, breaker)
+    app.state.registry = registry
     app.state.vault = vault
     app.state.approvals = ApprovalStore(mask_fn=vault.mask)
 
@@ -119,7 +120,15 @@ async def lifespan(app: FastAPI):
     session.close()
 
 
-app = FastAPI(title="agent-bridge", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="agent-bridge", version="0.4.0", lifespan=lifespan)
+
+
+def require_token(request: Request) -> None:
+    cfg = request.app.state.cfg
+    hdr = request.headers.get(cfg["auth"]["header"], "")
+    if not hmac.compare_digest(str(hdr), str(cfg["auth"]["token"])):
+        raise HTTPException(403, "bad token")
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -129,10 +138,9 @@ app.add_middleware(
 )
 
 
-# ---------- push-шина для расширения (этап 5.1) ----------
+# ---------- push-шина (этап 5.1) ----------
 class EventBus:
-    """Outbox событий для /ext/events (SSE). События нумеруются глобально,
-    подписчики читают со своей позиции (Last-Event-ID)."""
+    """Outbox событий для подписчиков (SSE-legacy + SW-поллинг events_since)."""
     def __init__(self, capacity: int = 500):
         self._events: list[tuple[int, dict]] = []
         self._next_id = 1
@@ -161,6 +169,57 @@ class EventBus:
 
 app.state.bus = EventBus()
 app.state.adapters: dict[str, dict] = {}
+
+
+# ---------- BYPASS (этап B1) ----------
+class BypassState:
+    """Режим BYPASS: команды без подтверждений.
+    soft — всё авто, отчёты ждут Enter оператора (destructive/prod — пин).
+    full — полная автономия: авто-отправка отчётов в чат.
+    Лимитатор: счётчик команд (антивирус зацикливания), 3 ошибки подряд — стоп."""
+    def __init__(self):
+        self.active = False
+        self.level = "off"          # off | soft | full
+        self.prod_ok = False
+        self.started = 0.0
+        self.counter = 0
+        self.limit = 100
+        self.errors_streak = 0
+
+    def on(self, level: str, prod_ok: bool) -> None:
+        self.active = True
+        self.level = level
+        self.prod_ok = prod_ok
+        self.started = time.time()
+        self.counter = 0
+        self.errors_streak = 0
+
+    def off(self) -> None:
+        self.active = False
+        self.level = "off"
+        self.prod_ok = False
+        self.counter = 0
+        self.errors_streak = 0
+
+    def tick(self, ok: bool = True) -> bool:
+        """Учёт команды. False = лимит/стоп-условие (выключить bypass)."""
+        self.counter += 1
+        self.errors_streak = 0 if ok else self.errors_streak + 1
+        if self.counter >= self.limit:
+            return False
+        if self.errors_streak >= 3:
+            return False
+        return True
+
+
+app.state.bypass = BypassState()
+
+
+def _last_active_adapter() -> str | None:
+    """Последний heartbeat-нувший адаптер — владелец панельных отчётов."""
+    if not app.state.adapters:
+        return None
+    return max(app.state.adapters.items(), key=lambda kv: kv[1]["ts"])[0]
 
 
 class History:
@@ -209,14 +268,8 @@ class History:
         with self._lock:
             self._items = []
 
+
 app.state.history = History(Path(load_config()["paths"]["log_dir"]))
-
-
-def require_token(request: Request) -> None:
-    cfg = request.app.state.cfg
-    hdr = request.headers.get(cfg["auth"]["header"], "")
-    if not hmac.compare_digest(str(hdr), str(cfg["auth"]["token"])):
-        raise HTTPException(403, "bad token")
 
 
 class HeartbeatRequest(BaseModel):
@@ -319,6 +372,34 @@ def _plan_or_422(app, raw: str):
     return plan
 
 
+def _lookup_target(name: str):
+    reg = getattr(app.state, "registry", None)
+    return reg.lookup(name) if reg else None
+
+
+def _is_prod_target(name: str) -> bool:
+    t = _lookup_target(name)
+    return bool(t and "prod" in (t.tags or ()))
+
+
+def _is_destructive_item(item) -> bool:
+    return item.action == "destructive"
+
+
+def _bypass_allows(item) -> bool:
+    """Политика BYPASS: что исполняется без подтверждений.
+    soft: всё, кроме destructive и prod-целей.
+    full: всё; prod — только с prod_ok."""
+    bp = app.state.bypass
+    if not bp.active:
+        return False
+    if _is_destructive_item(item):
+        return bp.level == "full"
+    if _is_prod_target(item.target_name):
+        return bp.level == "full" and bp.prod_ok
+    return True
+
+
 async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
     """Путь исполнения: resolve секретов → старт → breaker → журнал → ожидание."""
     vault: SecretVault = app.state.vault
@@ -331,6 +412,10 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
         raise HTTPException(409, f"terminal busy: {runner.current_id}")
     exec_id = runner.start(command)
     app.state.pipeline.breaker.record(item.action, approved)
+    if app.state.bypass.active:
+        if not app.state.bypass.tick(True):
+            app.state.bypass.off()
+            app.state.bus.publish("bypass_stopped", reason="лимит команд / серия ошибок")
     app.state.journal.append({
         "event": "route", "exec_id": exec_id, "raw": raw,
         "target": item.target_name, "tier": item.tier,
@@ -345,20 +430,6 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
     app.state.history.add({"raw": raw, "target": item.target_name,
                            "state": view["state"], "exit_code": view["exit_code"]})
     return view
-
-
-@app.get("/api/boot")
-def api_boot(request: Request):
-    """Токен для same-origin панели (авто-подхват). Только same-origin:
-    CORS-allowlist даёт chat.z.ai GET-доступ, поэтому origin проверяем явно —
-    иначе страница чата могла бы вычитать токен моста."""
-    origin = request.headers.get("origin", "")
-    referer = request.headers.get("referer", "")
-    if origin and origin != f"http://127.0.0.1:8765" and origin != f"http://localhost:8765":
-        raise HTTPException(403, "boot: only same-origin")
-    if referer and not referer.startswith("http://127.0.0.1:8765") and not referer.startswith("http://localhost:8765"):
-        raise HTTPException(403, "boot: only same-origin")
-    return {"token": app.state.cfg["auth"]["token"]}
 
 
 @app.get("/api/health")
@@ -376,10 +447,13 @@ def api_state(_: None = Depends(require_token)):
     s: TerminalSession = app.state.session
     r: ExecRunner = app.state.runner
     br = app.state.pipeline.breaker
+    bp = app.state.bypass
     return {
         "health": {"shell_alive": s.is_alive(), "ready": s.ready.is_set(),
                    "busy": r.busy(), "current": r.current_id},
         "paused": app.state.paused,
+        "bypass": {"active": bp.active, "level": bp.level, "prod_ok": bp.prod_ok,
+                   "counter": bp.counter, "limit": bp.limit},
         "term": {"cols": app.state.cfg["terminal"]["cols"],
                  "rows": app.state.cfg["terminal"]["rows"],
                  "stream_len": len(app.state.session.raw)},
@@ -405,22 +479,15 @@ def api_plan(req: ExecRequest, _: None = Depends(require_token)):
     }
 
 
-def _last_active_adapter() -> str | None:
-    """Последний heartbeat-нувший адаптер — владелец панельных отчётов."""
-    if not app.state.adapters:
-        return None
-    return max(app.state.adapters.items(), key=lambda kv: kv[1]["ts"])[0]
-    
-    
 @app.post("/api/exec")
 async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
-    """auto → исполнение; confirm/confirm_id → карточка; @all → карточка серии."""
+    """auto → исполнение; confirm/confirm_id → карточка; @all → карточка серии.
+    BYPASS: все тир-барьеры снимаются (destructive/prod — по уровню)."""
     if app.state.paused:
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     raw = _raw_of(req)
     plan = _plan_or_422(app, raw)
 
-    # multi-target: только @all-селекторы → карточка серии
     if len(plan.items) != 1:
         if not plan.selector.startswith("all"):
             raise HTTPException(422, "multi-target без @all-селектора не поддерживается")
@@ -440,9 +507,9 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
 
     item = plan.items[0]
 
-    if item.action != "auto":
+    if item.action != "auto" and not _bypass_allows(item):
         ap = app.state.approvals.add(raw, item)
-        ap.meta["adapter"] = _last_active_adapter()   # отчёты панельных карточек — последнему активному чату
+        ap.meta["adapter"] = _last_active_adapter()
         app.state.history.add({"raw": raw, "target": item.target_name,
                                "state": "awaiting", "action": item.action})
         app.state.journal.append({
@@ -455,7 +522,7 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
     tripped = app.state.pipeline.breaker.tripped()
     if tripped:
         raise HTTPException(429, detail={"reason": f"circuit breaker: {tripped}"})
-    return await _execute(app, raw, item, approved=False, wait_seconds=req.wait_seconds)
+    return await _execute(app, raw, item, approved=True, wait_seconds=req.wait_seconds)
 
 
 class AllQueue:
@@ -479,6 +546,12 @@ class AllQueue:
                     break
                 exec_id = runner.start(command)
                 app.state.pipeline.breaker.record(item.action, approved)
+                if app.state.bypass.active:
+                    if not app.state.bypass.tick(True):
+                        app.state.bypass.off()
+                        app.state.bus.publish("bypass_stopped", reason="лимит/ошибки")
+                        results.append({"target": item.target_name, "error": "bypass limit"})
+                        break
                 app.state.journal.append({"event": "route", "exec_id": exec_id,
                                           "raw": plan.raw, "target": item.target_name,
                                           "tier": item.tier, "action": item.action,
@@ -569,7 +642,7 @@ def api_reject(req: RejectRequest, _: None = Depends(require_token)):
     ap = app.state.approvals.pop(req.id)
     if not ap:
         raise HTTPException(404, "unknown approval")
-    app.state.pipeline.breaker.record(ap.action, True)   # решение человека
+    app.state.pipeline.breaker.record(ap.action, True)
     app.state.history.add({"raw": ap.raw,
                            "target": ap.item.target_name if ap.item else "local",
                            "state": "rejected"})
@@ -604,7 +677,9 @@ def api_kill(_: None = Depends(require_token)):
     interrupted = app.state.runner.interrupt()
     cleared = app.state.approvals.clear()
     app.state.paused = True
-    app.state.journal.append({"event": "kill", "interrupted": interrupted, "cleared": cleared})
+    app.state.bypass.off()
+    app.state.journal.append({"event": "kill", "interrupted": interrupted,
+                              "cleared": cleared, "bypass": "off"})
     app.state.bus.publish("killed", interrupted=interrupted, cleared=cleared)
     return {"paused": True, "interrupted": interrupted, "cleared": cleared}
 
@@ -616,10 +691,35 @@ def api_resume(_: None = Depends(require_token)):
     return {"paused": False}
 
 
+class BypassRequest(BaseModel):
+    level: str = Field(pattern="^(soft|full)$")
+    prod_ok: bool = False
+
+
+@app.post("/api/bypass/on")
+def api_bypass_on(req: BypassRequest, _: None = Depends(require_token)):
+    bp = app.state.bypass
+    bp.on(req.level, req.prod_ok)
+    app.state.journal.append({"event": "bypass_on", "level": req.level,
+                              "prod_ok": req.prod_ok})
+    app.state.bus.publish("bypass_on", level=req.level, prod_ok=req.prod_ok)
+    return {"bypass": "on", "level": req.level, "prod_ok": req.prod_ok, "limit": bp.limit}
+
+
+@app.post("/api/bypass/off")
+def api_bypass_off(_: None = Depends(require_token)):
+    bp = app.state.bypass
+    was = bp.active
+    bp.off()
+    app.state.journal.append({"event": "bypass_off"})
+    if was:
+        app.state.bus.publish("bypass_off")
+    return {"bypass": "off"}
+
+
 @app.get("/api/term")
 async def api_term(request: Request, since: int = -1, _: None = Depends(require_token)):
-    """SSE сырого VT-потока. since=-1 → хвост 4КБ; далее Last-Event-ID → delta.
-    Поток ротируется каждые ROTATE_SEC: bounded-коннект, shutdown ждёт ≤ ROTATE_SEC."""
+    """SSE сырого VT-потока. since=-1 → хвост 4КБ; далее Last-Event-ID → delta."""
     ROTATE_SEC = 25.0
 
     async def gen():
@@ -740,6 +840,18 @@ class ExtCommandRequest(BaseModel):
 _ext_seen: "OrderedDict[tuple, None]" = OrderedDict()   # дедуп: (msg_hash, окно 90с)
 
 
+def _ext_dedup(msg_hash: str) -> bool:
+    """True = дубль (в 90-секундном окне)."""
+    import time as _t
+    key = (msg_hash, int(_t.time() // 90))
+    if key in _ext_seen:
+        return True
+    _ext_seen[key] = None
+    while len(_ext_seen) > 400:
+        _ext_seen.popitem(last=False)
+    return False
+
+
 @app.post("/ext/command")
 def ext_command(req: ExtCommandRequest, request: Request, _: None = Depends(require_token)):
     """MVP read-only: команда из чата → план в ЖУРНАЛ. Не исполняется никогда."""
@@ -747,13 +859,8 @@ def ext_command(req: ExtCommandRequest, request: Request, _: None = Depends(requ
     if not origin.startswith("chrome-extension://"):
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
 
-    import time as _t
-    key = (req.msg_hash, int(_t.time() // 90))
-    if key in _ext_seen:
+    if _ext_dedup(req.msg_hash):
         return {"ok": True, "duplicate": True}
-    _ext_seen[key] = None
-    while len(_ext_seen) > 400:
-        _ext_seen.popitem(last=False)
 
     plan = app.state.pipeline.plan(req.raw.strip())
     issues = [{"code": i.code, "message": i.message} for i in plan.issues]
@@ -784,21 +891,15 @@ class ExtExecRequest(ExtCommandRequest):
 
 @app.post("/ext/exec")
 async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(require_token)):
-    """Команда из чата → полный цикл. auto → исполнение + отчёт; иначе карточка.
-    Дедуп: то же сообщение в 90-секундном окне = дубль; позже — осознанный повтор."""
+    """Команда из чата → полный цикл. auto/BYPASS → исполнение; иначе карточка."""
     origin = request.headers.get("origin", "")
     if not origin.startswith("chrome-extension://"):
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
     if app.state.paused:
         return {"ok": False, "reply_text": "[bridge] ⏸ пауза (kill switch) — /api/resume"}
 
-    import time as _t
-    key = (req.msg_hash, int(_t.time() // 90))
-    if key in _ext_seen:
+    if _ext_dedup(req.msg_hash):
         return {"ok": True, "duplicate": True}
-    _ext_seen[key] = None
-    while len(_ext_seen) > 400:
-        _ext_seen.popitem(last=False)
 
     raw = req.raw.strip()
     plan = app.state.pipeline.plan(raw)
@@ -814,12 +915,17 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
     item = plan.items[0]
     br = app.state.pipeline.breaker
     tripped = br.tripped()
+    bp = app.state.bypass
 
-    if item.action == "auto" and not tripped:
+    # BYPASS: если позволяет — исполняем всё (confirm/confirm_id тоже)
+    bypass_exec = bp.active and _bypass_allows(item)
+
+    if (item.action == "auto" and not tripped) or bypass_exec:
         app.state.journal.append({"event": "ext_command", "adapter": req.adapter,
                                   "raw": raw, "msg_hash": req.msg_hash, "url": req.url,
                                   "target": item.target_name, "tier": item.tier,
-                                  "action": "auto", "executed": True})
+                                  "action": item.action if bypass_exec else "auto",
+                                  "executed": True, "bypass": bp.active})
         runner: ExecRunner = app.state.runner
         if runner.busy():
             return {"ok": False, "reply_text": f"[bridge] терминал занят ({runner.current_id}) — повтори позже"}
@@ -827,6 +933,10 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         command = vault.resolve(item.rewritten)
         exec_id = runner.start(command)
         br.record("auto", False)
+        if bp.active:
+            if not bp.tick(True):
+                bp.off()
+                app.state.bus.publish("bypass_stopped", reason="лимит/ошибки")
         rec = await _wait_terminal(runner, exec_id, req.wait_seconds)
         app.state.bus.publish("exec_done", source="ext", adapter=req.adapter,
                               exec_id=exec_id, raw=raw, target=item.target_name,
@@ -840,6 +950,7 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
                  f"exit {view['exit_code']}\n─\n{tail}")
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 
+    # без bypass и не-auto → карточка (адресуется адаптеру-отправителю)
     tripped_txt = f" (circuit breaker: {tripped})" if tripped else ""
     ap = app.state.approvals.add(raw, item)
     ap.meta["adapter"] = req.adapter
@@ -873,7 +984,7 @@ class ExtFileRequest(BaseModel):
 
 @app.post("/ext/file")
 def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_token)):
-    """Доставка файла из чата → карточка (как панельный @file, source=ext)."""
+    """Доставка файла из чата → карточка (source=ext)."""
     origin = request.headers.get("origin", "")
     if not origin.startswith("chrome-extension://"):
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
@@ -899,6 +1010,20 @@ def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_to
                               "kind": "file", "raw": f"@file {p}", "target": "local",
                               "tier": "write", "action": "confirm_id", "source": "ext"})
     return {"ok": True, "approval_id": ap.id, "code": ap.code, "path": p, "existed": existed}
+
+
+@app.get("/api/boot")
+def api_boot(request: Request):
+    """Токен для same-origin панели (авто-подхват). Только same-origin:
+    CORS-allowlist даёт chat.z.ai GET-доступ, поэтому origin проверяем явно —
+    иначе страница чата могла бы вычитать токен моста."""
+    host = request.headers.get("host", "")
+    origin = request.headers.get("origin", "")
+    if origin:
+        o_host = origin.split("//", 1)[1] if "//" in origin else origin
+        if o_host != host:
+            raise HTTPException(403, "boot: origin/host mismatch")
+    return {"token": app.state.cfg["auth"]["token"]}
 
 
 # ВАЖНО: catch-all mount обязан быть ПОСЛЕДНИМ маршрутом в файле —

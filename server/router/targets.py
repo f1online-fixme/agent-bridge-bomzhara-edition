@@ -90,6 +90,9 @@ class TargetRegistry:
         if not t:
             raise UnknownSelector(selector)
         return [t]
+    
+    def lookup(self, name: str) -> Target | None:
+        return self._targets.get(name)    
 
 
 def parse_raw(raw: str) -> tuple[str, str]:
