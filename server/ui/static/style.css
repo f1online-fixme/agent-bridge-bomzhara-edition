@@ -51,3 +51,9 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .recent .do-replay:hover { background: var(--accent); color: #fff; }
 .approval.pin-required { border: 2px solid var(--err); box-shadow: 0 0 8px rgba(255,100,100,.15); }
 .approval.click-only { border: 2px solid #c9a227; box-shadow: 0 0 6px rgba(230,200,100,.12); }
+@keyframes blink { 50% { opacity: .4; } }
+#b-bypass.err { background: #8c2f39; color: #fff; font-weight: 700; }
+.bypass-opt { display: block; margin: 10px 0; padding: 8px 10px; border: 1px solid #333; border-radius: 6px; cursor: pointer; text-align: left; }
+.bypass-opt:hover { border-color: var(--accent); }
+.bypass-opt input[type="radio"], .bypass-opt input[type="checkbox"] { margin-right: 8px; vertical-align: middle; }
+.bypass-opt span { display: inline; }

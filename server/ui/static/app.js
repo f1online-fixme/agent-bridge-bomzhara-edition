@@ -1,15 +1,13 @@
-/* agent-bridge panel — v22
-   v22: единая карточка «Выполнение» (команда + @file из буфера),
-   автоочистка полей после успеха, цветные бордеры карточек
-   (жёлтый = клик, красный = пин). Остальное — v22. */
-console.log("[bridge] app.js v22");
+/* agent-bridge panel — v20
+   v20: BYPASS-режим — тумблер ⚡, модалка Soft/Full, красный бейдж. */
+console.log("[bridge] app.js v20");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
 try { token = localStorage.getItem("bridge_token") || ""; } catch {}
 let term = null;
 let streaming = false;
-let filePathHidden = "";   // путь файла из буфера (до отправки)
+let filePathHidden = "";
 
 // ---------- API ----------
 async function api(method, path, body) {
@@ -40,7 +38,6 @@ function showToken() {
   ov.style.display = "flex";
   $("#token-input").focus();
 }
-
 function hideToken() {
   const ov = $("#token-overlay");
   ov.classList.add("hidden");
@@ -61,11 +58,10 @@ async function saveToken() {
   token = v;
   try { localStorage.setItem("bridge_token", token); } catch {}
   console.log("[bridge] токен принят, закрываю модалку");
-  hideToken();                    // сам ставит бейдж ok
+  hideToken();
   startStream();
   pollState();
 }
-
  $("#token-save").onclick = saveToken;
  $("#token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
 
@@ -139,7 +135,7 @@ function esc(s) { const d = document.createElement("div"); d.textContent = s ?? 
 
 let pendingSig = "";
 const typedBuf = {};
-const historyStore = {};   // id -> raw команда
+const historyStore = {};   // hid -> raw команда
 
 function updateAges(box) {
   const now = Date.now() / 1000;
@@ -151,14 +147,13 @@ function updateAges(box) {
 }
 
 async function pollState() {
-  if (!token) return;                 // токен ещё подхватывается (bootstrap рулит)
+  if (!token) return;
 
   const st = await api("GET", "/api/state");
   if (st.status === 403) {
-    // токен протух/сменён: молча сбросить — bootstrap-интервал подхватит новый через /api/boot
     token = "";
     streaming = false;
-    lastTermId = null;                // сервер мог перезапуститься — ресинхрон терминала
+    lastTermId = null;
     return;
   }
   if (!st.ok) return;
@@ -167,7 +162,10 @@ async function pollState() {
   const d = st.data;
   if (d.term && d.term.stream_len !== undefined && lastTermId > d.term.stream_len) {
     lastTermId = null;
-    if (term && term.reset) { term.reset(); term.writeln("[bridge] сервер перезапущен — сессия новая"); }
+    if (term && term.reset) {
+      term.reset();
+      term.writeln("[bridge] сервер перезапущен — новая сессия");
+    }
   }
   if (d.term && term && term.resize && (term.cols !== d.term.cols || term.rows !== d.term.rows)) {
     term.resize(d.term.cols, d.term.rows);
@@ -177,6 +175,21 @@ async function pollState() {
   badge($("#b-busy"), d.health.busy ? ("занят " + d.health.current) : "свободен", d.health.busy ? "warn" : "ok");
   const br = d.breaker;
   badge($("#b-breaker"), `CB ${br.consecutive}/${br.max_consecutive}`, br.tripped ? "err" : "ok");
+
+  // BYPASS-бейдж
+  const bb = $("#b-bypass");
+  if (bb) {
+    if (d.bypass && d.bypass.active) {
+      badge(bb, `⚡ BYPASS ${d.bypass.level}` + (d.bypass.prod_ok ? "+prod" : ""), "err");
+      bb.style.animation = "blink 1s infinite";
+      window._bypassState = d.bypass;          // ← ДОБАВЛЕНО
+    } else {
+      bb.classList.add("hidden");
+      bb.style.animation = "";
+      window._bypassState = { active: false, level: "off", prod_ok: false };  // ← ДОБАВЛЕНО
+    }
+  }
+
   $("#b-paused").classList.toggle("hidden", !d.paused);
   $("#btn-resume").classList.toggle("hidden", !d.paused);
   renderPending(d.pending);
@@ -335,7 +348,6 @@ async function runCommand() {
   const cmdInput = $("#command-input");
   const content = $("#file-content").value;
 
-  // ФАЙЛ: контент заполнен (из буфера)
   if (content.trim()) {
     if (!filePathHidden) { msg.textContent = "файл без пути — вставь @file из буфера"; return; }
     msg.textContent = "…";
@@ -351,13 +363,12 @@ async function runCommand() {
     return;
   }
 
-  // КОМАНДА
   const raw = cmdInput.value.trim();
   if (!raw) { msg.textContent = "пусто"; return; }
   msg.textContent = "…";
   const r = await api("POST", "/api/exec", { raw, wait_seconds: 15 });
   msg.textContent = r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
-  if (r.ok) cmdInput.value = "";          // автоочистка после успешной отправки
+  if (r.ok) cmdInput.value = "";
   renderHistory();
   pollState();
 }
@@ -371,7 +382,6 @@ async function runCommand() {
   const msg = $("#run-msg");
   try {
     const text = await navigator.clipboard.readText();
-    // @file-блок из буфера?
     const m = text.match(/^@file[ \t]+(.+)[\r\n]+([\s\S]*)$/);
     if (m) {
       filePathHidden = m[1].trim();
@@ -379,7 +389,6 @@ async function runCommand() {
       msg.textContent = "файл: " + filePathHidden + " — «Выполнить» отправит карточку";
       return;
     }
-    // команда (первая @-строка или весь текст)
     const line = text.split("\n").map((s) => s.trim())
       .find((s) => /^@[a-z0-9_]+\s/i.test(s)) || text.trim();
     $("#command-input").value = line;
@@ -389,13 +398,51 @@ async function runCommand() {
   }
 };
 
-// ---------- kill / resume ----------
- $("#btn-kill").onclick = async () => {
-  if (!confirm("STOP: прервать команду, очистить очередь, поставить мост на паузу?")) return;
-  await api("POST", "/api/kill");
+
+// ---------- BYPASS ----------
+function showBypassModal(cur) {
+  const ov = $("#bypass-overlay");
+  ov.classList.remove("hidden");
+  ov.style.display = "flex";
+  const active = cur && cur.active;
+  $("#btn-bypass-off").classList.toggle("hidden", !active);
+  $("#btn-bypass-on").classList.toggle("hidden", !!active);
+  if (active) {
+    const lvl = document.querySelector(`input[name="bypass-level"][value="${cur.level}"]`);
+    if (lvl) lvl.checked = true;
+    $("#bypass-prod").checked = !!cur.prod_ok;
+  } else {
+    const soft = document.querySelector('input[name="bypass-level"][value="soft"]');
+    if (soft) soft.checked = true;
+    $("#bypass-prod").checked = false;
+  }
+}
+function hideBypassModal() {
+  const ov = $("#bypass-overlay");
+  ov.classList.add("hidden");
+  ov.style.display = "none";
+}
+ $("#btn-bypass").onclick = () => showBypassModal(window._bypassState);
+ $("#btn-bypass-cancel").onclick = hideBypassModal;
+ $("#btn-bypass-on").onclick = async () => {
+  const level = document.querySelector('input[name="bypass-level"]:checked').value;
+  const prodOk = $("#bypass-prod").checked;
+  if (level === "full" && !confirm("FULL: полная автономия, включая destructive и prod-цели.\nАктивировать?")) return;
+  const r = await api("POST", "/api/bypass/on", { level, prod_ok: prodOk });
+  if (r.ok) { hideBypassModal(); pollState(); }
+};
+ $("#btn-bypass-off").onclick = async () => {
+  await api("POST", "/api/bypass/off");
+  hideBypassModal();
   pollState();
 };
- $("#btn-resume").onclick = async () => { await api("POST", "/api/resume"); pollState(); };
+document.querySelectorAll('input[name="bypass-level"]').forEach((r) => {
+  r.onchange = () => {
+    $("#full-prod-row").classList.toggle("hidden", r.value !== "full");
+  };
+});
+
+
 
 // ---------- старт ----------
 initTerm();
@@ -411,8 +458,15 @@ async function bootstrap() {
         try { localStorage.setItem("bridge_token", token); } catch {}
         console.log("[bridge] токен авто-подхвачен");
         setTokenBadge("ok");
-      } else { showToken(); return; }
-    } catch (e) { console.warn("[bridge] boot fail:", e.message); showToken(); return; }
+      } else {
+        showToken();
+        return;
+      }
+    } catch (e) {
+      console.warn("[bridge] boot fail:", e.message);
+      showToken();
+      return;
+    }
   } else {
     setTokenBadge("ok");
   }

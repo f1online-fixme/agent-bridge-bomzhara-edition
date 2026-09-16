@@ -1,30 +1,29 @@
 <!doctype html>
 <html lang="ru">
-
 <head>
 <meta charset="utf-8">
 <title>agent-bridge</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/vendor/xterm.css">
-<link rel="stylesheet" href="/style.css?v=22">
+<link rel="stylesheet" href="/style.css?v=20">
 </head>
 <body>
-
 <header>
   <div class="brand">agent-bridge</div>
-  <span id="ver" class="badge">v22</span>
+  <span id="ver" class="badge">v20</span>
   <span id="b-shell" class="badge">shell ?</span>
   <span id="b-ready" class="badge">ready ?</span>
   <span id="b-busy" class="badge">свободен</span>
   <span id="b-breaker" class="badge">CB 0/10</span>
-  <span id="b-token" class="badge">токен ?</span>  
+  <span id="b-token" class="badge">токен ?</span>
   <span id="b-adapter" class="badge">адаптеры ?</span>
+  <span id="b-bypass" class="badge err hidden">⚡ BYPASS</span>
   <span id="b-paused" class="badge err hidden">PAUSED</span>
   <div class="spacer"></div>
   <button id="btn-resume" class="primary hidden">▶ Продолжить</button>
+  <button id="btn-bypass" class="danger">⚡ BYPASS</button>
   <button id="btn-kill" class="danger">⛔ STOP</button>
 </header>
-
 <main>
   <section id="left">
     <div id="terminal"></div>
@@ -41,10 +40,12 @@
         <span id="run-msg" class="msg"></span>
       </div>
     </div>
+
     <div class="card">
       <h3>Подтверждения <span id="pending-count" class="dim"></span></h3>
       <div id="approvals"><div class="empty">пусто</div></div>
-    </div>	
+    </div>
+
     <div class="card">
       <h3>История <span id="hist-count" class="dim"></span>
         <button id="btn-hclear" style="float:right">Очистить</button></h3>
@@ -53,7 +54,6 @@
     </div>
   </section>
 </main>
-
 <div id="token-overlay" class="overlay hidden" style="display:none">
   <div class="modal">
     <h3>Токен моста</h3>
@@ -62,7 +62,38 @@
     <button id="token-save" class="primary">OK</button>
   </div>
 </div>
+<div id="bypass-overlay" class="overlay hidden" style="display:none">
+  <div class="modal">
+    <h3>⚡ Режим BYPASS</h3>
+    <p style="font-size:12px;margin:6px 0">Все команды исполняются без подтверждений.
+       Результаты автоматически возвращаются в чат-диалог (FULL).</p>
+
+    <label class="bypass-opt">
+      <input type="radio" name="bypass-level" value="soft" checked>
+      SOFT — всё авто, кроме destructive и prod-целей (пин остаётся)
+    </label>
+
+    <label class="bypass-opt">
+      <input type="radio" name="bypass-level" value="full">
+      FULL — полная автономия, включая destructive и prod
+      (только для изолированных машин!)
+    </label>
+
+    <div id="full-prod-row" class="hidden" style="margin:8px 0">
+      <label class="bypass-opt">
+        <input type="checkbox" id="bypass-prod">
+        Подтверждаю: разрешаю мутации на prod-целях
+      </label>
+    </div>
+
+    <div class="row" style="margin-top:10px">
+      <button id="btn-bypass-cancel">Отмена</button>
+      <button id="btn-bypass-on" class="danger">Активировать</button>
+      <button id="btn-bypass-off" class="danger hidden">Выключить BYPASS</button>
+    </div>
+  </div>
+</div>
 <script src="/vendor/xterm.js"></script>
-<script src="/app.js?v=22"></script>
+<script src="/app.js?v=20"></script>
 </body>
 </html>
