@@ -1,5 +1,6 @@
-/* v8: мульти-адаптер (zai + gpt), push-поллинг, file-канал ТОЛЬКО через панель. */
-console.log("[bridge-ext] content v8", location.hostname);
+/* v9: мульти-адаптер (zai+gpt), push-поллинг, FULL-автоотправка (синтетический
+   Enter через 30с при bypass full), SOFT — fillInput и ждёт оператора. */
+console.log("[bridge-ext] content v9", location.hostname);
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -25,6 +26,7 @@ if (!ADAPTER) { console.warn("[bridge-ext] домен без адаптера:",
 else {
 
 let BRIDGE_TOKEN = "";
+window.__BYPASS_FULL__ = false;   // FULL-автоотправка активна?
 
 function ctxAlive() {
   try { return !!chrome.runtime && !!chrome.runtime.id; } catch { return false; }
@@ -69,34 +71,30 @@ function selectorsOk() {
 
 // heartbeat:
 setInterval(() => {
-  if (!ctxAlive()) return;   // осиротевший скрипт — молча не мешаем
+  if (!ctxAlive()) return;
   chrome.runtime.sendMessage({ type: "heartbeat", payload: {
     adapter: ADAPTER.name, selectors_ok: selectorsOk(), url: location.href } });
-}, 20000);	
+}, 20000);
 
 function extractCommands(msgEl) {
   const out = [];
-  // DOM-ветка: блочные code (zai: без codespan; gpt: только внутри pre)
   for (const b of ADAPTER.blocks(msgEl)) {
     if (b.startsWith("@file ")) continue;            // file-канал: только панель
     if (/^@[a-z0-9_]+\s/i.test(b) && !b.includes("\n")) {
-      // декоратор-стиль: @app( — скобка СРАЗУ после цели (без пробела)
-      if (/^@[a-z0-9_]+\(/i.test(b)) continue;
-      // декоративные символы/хвосты-пояснения = строка из текста, не команда
-      if (/[→←✓✗⚠]/.test(b)) continue;
-      if (/;\s*$/.test(b)) continue;
+      if (/^@[a-z0-9_]+\(/i.test(b)) continue;       // слитная скобка = декоратор
+      if (/[→←✓✗⚠]/.test(b)) continue;              // стрелки/эмодзи = пояснение
+      if (/;\s*$/.test(b)) continue;                 // пояснительный хвост
       out.push({ kind: "cmd", body: b });
     }
   }
-  // строковый fallback: однострочные @-команды из текста
   if (!out.length) {
     for (const ln of (msgEl.innerText || "").split("\n").map((s) => s.trim())) {
       if (ln.startsWith("@file ")) continue;
       if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
-      if (/^@[a-z0-9_]+\(/i.test(ln)) continue;      // слитная скобка = декоратор
+      if (/^@[a-z0-9_]+\(/i.test(ln)) continue;
       if (ln.length > 2000) continue;
-      if (/[→←✓✗⚠]/.test(ln)) continue;             // стрелки/эмодзи = пояснение
-      if (/;\s*$/.test(ln)) continue;                // пояснительный хвост после ;
+      if (/[→←✓✗⚠]/.test(ln)) continue;
+      if (/;\s*$/.test(ln)) continue;
       out.push({ kind: "cmd", body: ln });
     }
   }
@@ -188,11 +186,40 @@ function handleEvent(ev) {
   if (seenEvents.has(ev.id)) return;
   seenEvents.add(ev.id);
   console.log("[bridge-ext] event:", ev.kind, ev.id);
-  if (ev.kind === "exec_done" && ev.source === "approve") {
+
+  if (ev.kind === "bypass_on") {
+    window.__BYPASS_FULL__ = (ev.level === "full");
+    console.log("[bridge-ext] bypass_on:", ev.level, "| FULL-автоотправка:", window.__BYPASS_FULL__);
+    return;
+  } else if (ev.kind === "bypass_off") {
+    window.__BYPASS_FULL__ = false;
+    return;
+  } else if (ev.kind === "bypass_stopped") {
+    window.__BYPASS_FULL__ = false;
+    fillInput(ADAPTER.input(), `[bridge] ⏸ bypass остановлен: ${ev.reason || "лимит/ошибки"}`);
+    return;
+  }
+
+  if (ev.kind === "exec_done") {
     const cleanCmd = (ev.raw || "").replace(/^@[a-z0-9_]+\s+/i, "");
     const tail = (ev.output_tail || "(нет вывода)").trim();
     const short = tail.length > 900 ? tail.slice(-700) + "\n…\n" : tail;
-    fillInput(ADAPTER.input(), `[bridge] ✓ исполнено (approve): @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`);
+    fillInput(ADAPTER.input(), `[bridge] ✓ @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`);
+
+    // FULL: авто-отправка через 30 сек (SOFT: ждёт Enter оператора)
+    if (window.__BYPASS_FULL__) {
+      console.log("[bridge-ext] FULL: авто-отправка через 30с");
+      setTimeout(() => {
+        if (!window.__BYPASS_FULL__) { console.log("[bridge-ext] FULL выключен — отмена"); return; }
+        const ta = document.querySelector("#chat-input");
+        if (!ta || !ta.value.trim()) { console.log("[bridge-ext] поле пусто — отмена"); return; }
+        ta.focus();
+        ta.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+        }));
+        console.log("[bridge-ext] FULL: авто-Enter отправлен");
+      }, 30000);
+    }
   } else if (ev.kind === "all_done") {
     const rows = (ev.results || []).map(r => `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`).join("\n");
     fillInput(ADAPTER.input(), `[bridge] ✓ @all завершено:\n${rows}`);
@@ -202,6 +229,7 @@ function handleEvent(ev) {
     fillInput(ADAPTER.input(), `[bridge] ✗ карточка отклонена: ${ev.raw}`);
   } else if (ev.kind === "killed") {
     fillInput(ADAPTER.input(), "[bridge] ⛔ kill: мост на паузе");
+    window.__BYPASS_FULL__ = false;
   }
 }
 

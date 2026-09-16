@@ -1,6 +1,6 @@
-/* agent-bridge panel — v20
-   v20: BYPASS-режим — тумблер ⚡, модалка Soft/Full, красный бейдж. */
-console.log("[bridge] app.js v20");
+/* agent-bridge panel — v21
+   v21: BYPASS-режим — тумблер ⚡, модалка Soft/Full, красный бейдж. */
+console.log("[bridge] app.js v21");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
