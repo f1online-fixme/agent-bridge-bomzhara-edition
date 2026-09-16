@@ -442,7 +442,20 @@ document.querySelectorAll('input[name="bypass-level"]').forEach((r) => {
   };
 });
 
-
+// ---------- kill / resume ----------
+ $("#btn-kill").onclick = async (ev) => {
+  const btn = ev.currentTarget;
+  if (btn.dataset.confirm !== "1") {
+    btn.dataset.confirm = "1";
+    btn.textContent = "⛔ Точно? Клик ещё раз";
+    setTimeout(() => { btn.dataset.confirm = ""; btn.textContent = "⛔ STOP"; }, 4000);
+    return;
+  }
+  btn.dataset.confirm = "";
+  await api("POST", "/api/kill");
+  pollState();
+};
+ $("#btn-resume").onclick = async () => { await api("POST", "/api/resume"); pollState(); };
 
 // ---------- старт ----------
 initTerm();

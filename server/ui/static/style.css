@@ -57,3 +57,5 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .bypass-opt:hover { border-color: var(--accent); }
 .bypass-opt input[type="radio"], .bypass-opt input[type="checkbox"] { margin-right: 8px; vertical-align: middle; }
 .bypass-opt span { display: inline; }
+button.resume, button.resume:active { background: #1d7a3d !important; color: #fff !important; }
+button.resume:hover { background: #26994d !important; }
