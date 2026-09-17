@@ -58,16 +58,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "pollEvents") {
     (async () => {
       try {
-        console.log("[bg] pollEvents запрос, since =", msg.since);
         const { bridge_token } = await chrome.storage.local.get("bridge_token");
-        console.log("[bg] token:", bridge_token ? "есть" : "НЕТ");
         const r = await fetch("http://127.0.0.1:8765/ext/events_since/" + (msg.since ?? 0),
           { headers: { "X-Bridge-Token": bridge_token } });
         const data = await r.json().catch(() => null);
-        console.log("[bg] ответ сервера:", JSON.stringify(data).slice(0, 200));
-        sendResponse(data);
+        // длина шины — для детекта «курсор уехал в будущее» (после рестарта сервера)
+        const len = await fetch("http://127.0.0.1:8765/api/health",
+          { headers: { "X-Bridge-Token": bridge_token } }).then(x => x.json()).then(x => x.events_len).catch(() => null);
+        sendResponse({ ...(data || {}), events_len: len });
       } catch (e) {
-        console.error("[bg] pollEvents error:", e.message);
         sendResponse({ error: e.message });
       }
     })();

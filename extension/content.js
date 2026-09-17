@@ -66,7 +66,9 @@ function fillInput(el, text) {
 }
 
 function selectorsOk() {
-  return !!ADAPTER.input() && !!ADAPTER.lastMsg();
+  // «Сломан» = нет композера (главный рабочий элемент адаптера).
+  // Пустой чат (нет .chat-assistant) — норма, не поломка.
+  return !!ADAPTER.input();
 }
 
 // heartbeat:
@@ -169,6 +171,16 @@ async function pollEvents() {
     const res = await new Promise((resolve) => {
       chrome.runtime.sendMessage({ type: "pollEvents", since: lastEventId }, (x) => resolve(x));
     });
+
+    // ресинхрон: курсор уехал дальше шины (сервер рестартовал, шина обнулилась)
+    if (res && res.events_len !== undefined && res.events_len !== null &&
+        lastEventId > res.events_len) {
+      console.log("[bridge-ext] events-курсор уехал — сброс (сервер рестартовал)");
+      lastEventId = 0;
+      seenEvents.clear();
+      return pollEvents();
+    }
+
     if (res && res.events) {
       for (const ev of res.events) {
         lastEventId = Math.max(lastEventId, ev.id);
