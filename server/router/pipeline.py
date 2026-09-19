@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from server.router import validate as V
-from server.router.policy import CircuitBreaker, Decision, PolicyEngine
+from server.router.policy import Decision, PolicyEngine
 from server.router.secrets import SecretError, SecretVault
 from server.router.targets import TargetRegistry, UnknownSelector, parse_raw, rewrite
 
@@ -27,9 +27,9 @@ class Plan:
 
 class Pipeline:
     def __init__(self, registry: TargetRegistry, policy: PolicyEngine,
-                 vault: SecretVault, breaker: CircuitBreaker):
+                 vault: SecretVault):
         self.registry, self.policy = registry, policy
-        self.vault, self.breaker = vault, breaker
+        self.vault = vault
 
     def plan(self, raw: str) -> Plan:
         selector, command = parse_raw(raw)

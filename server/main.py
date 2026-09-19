@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 
 from server.config import load_config, load_yaml
 from server.router.pipeline import Pipeline
-from server.router.policy import CircuitBreaker, PolicyEngine
+from server.router.policy import PolicyEngine, SessionStats
 from server.router.secrets import SecretError, SecretVault
 from server.router.targets import TargetRegistry
 from server.state.journal import Journal
@@ -98,9 +98,8 @@ async def lifespan(app: FastAPI):
     policies = load_yaml(ROOT / "config" / "policies.yaml")
     policy = PolicyEngine(policies)
     registry = TargetRegistry(ROOT / "config" / "hosts.yaml")
-    cb = policies.get("circuit_breaker") or {}
-    breaker = CircuitBreaker(cb.get("max_consecutive_auto", 10), cb.get("max_per_hour", 60))
-    app.state.pipeline = Pipeline(registry, policy, vault, breaker)
+    app.state.pipeline = Pipeline(registry, policy, vault)
+    app.state.stats = SessionStats()    
     app.state.registry = registry
     app.state.vault = vault
     app.state.approvals = ApprovalStore(mask_fn=vault.mask)
@@ -171,6 +170,49 @@ app.state.bus = EventBus()
 app.state.adapters: dict[str, dict] = {}
 
 
+class SessionStats:
+    """Информационные счётчики сессии для оператора.
+    НИЧЕГО не останавливает: оценку пробуксовки и остановку — только оператор."""
+    def __init__(self):
+        self.total = 0
+        self.errors = 0
+        self.repeats = 0
+        self.last_command_ts = None
+        self._last_raw = ""
+
+    def record(self, raw: str, exit_code) -> None:
+        self.total += 1
+        if exit_code not in (0, None):
+            self.errors += 1
+        if raw and raw == self._last_raw:
+            self.repeats += 1
+        else:
+            self.repeats = 0
+        self._last_raw = raw
+        self.last_command_ts = time.time()
+
+    def reset(self) -> None:
+        self.total = 0
+        self.errors = 0
+        self.repeats = 0
+        self._last_raw = ""
+        self.last_command_ts = None
+
+    def view(self) -> dict:
+        return {"total": self.total, "errors": self.errors, "repeats": self.repeats,
+                "last_command_ts": self.last_command_ts}
+
+
+class StatsResetRequest(BaseModel):
+    pass
+
+
+@app.post("/api/stats/reset")
+def api_stats_reset(_: None = Depends(require_token)):
+    app.state.stats.reset()
+    return {"reset": True}
+    
+    
 # ---------- BYPASS (этап B1) ----------
 class BypassState:
     """Режим BYPASS: команды без подтверждений.
@@ -201,7 +243,7 @@ class BypassState:
         self.counter = 0
         self.errors_streak = 0
 
-    def tick(self, ok: bool = True) -> bool:
+    def tick(self) -> None:
         """Учёт команды. False = лимит/стоп-условие (выключить bypass)."""
         self.counter += 1
         self.errors_streak = 0 if ok else self.errors_streak + 1
@@ -401,7 +443,7 @@ def _bypass_allows(item) -> bool:
 
 
 async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
-    """Путь исполнения: resolve секретов → старт → breaker → журнал → ожидание."""
+    """Путь исполнения: resolve секретов → старт → журнал → ожидание."""
     vault: SecretVault = app.state.vault
     try:
         command = vault.resolve(item.rewritten)
@@ -411,11 +453,9 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
     if runner.busy():
         raise HTTPException(409, f"terminal busy: {runner.current_id}")
     exec_id = runner.start(command)
-    app.state.pipeline.breaker.record(item.action, approved)
     if app.state.bypass.active:
         if not app.state.bypass.tick(True):
             app.state.bypass.off()
-            app.state.bus.publish("bypass_stopped", reason="лимит команд / серия ошибок")
     app.state.journal.append({
         "event": "route", "exec_id": exec_id, "raw": raw,
         "target": item.target_name, "tier": item.tier,
@@ -427,8 +467,7 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
             break
         await asyncio.sleep(0.2)
     view = rec_view(runner.records[exec_id], vault)
-    app.state.history.add({"raw": raw, "target": item.target_name,
-                           "state": view["state"], "exit_code": view["exit_code"]})
+    app.state.stats.record(raw, view["exit_code"])
     return view
 
 
@@ -446,7 +485,6 @@ def health(_: None = Depends(require_token)):
 def api_state(_: None = Depends(require_token)):
     s: TerminalSession = app.state.session
     r: ExecRunner = app.state.runner
-    br = app.state.pipeline.breaker
     bp = app.state.bypass
     return {
         "health": {"shell_alive": s.is_alive(), "ready": s.ready.is_set(),
@@ -457,9 +495,7 @@ def api_state(_: None = Depends(require_token)):
         "term": {"cols": app.state.cfg["terminal"]["cols"],
                  "rows": app.state.cfg["terminal"]["rows"],
                  "stream_len": len(app.state.session.raw)},
-        "breaker": {"consecutive": br.consecutive, "window": br.window_size,
-                    "max_consecutive": br.max_consecutive, "max_per_hour": br.max_per_hour,
-                    "tripped": br.tripped()},
+        "stats": app.state.stats.view(),                 
         "pending": app.state.approvals.view(),
         "adapters": app.state.adapters,
         "recent": [rec_view(x, app.state.vault)
@@ -518,10 +554,6 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
         return {"status": "awaiting_approval", "approval_id": ap.id,
                 "code": ap.code, "target": item.target_name,
                 "tier": ap.tier, "action": ap.action, "rewritten": ap.rewritten_masked}
-
-    tripped = app.state.pipeline.breaker.tripped()
-    if tripped:
-        raise HTTPException(429, detail={"reason": f"circuit breaker: {tripped}"})
     return await _execute(app, raw, item, approved=True, wait_seconds=req.wait_seconds)
 
 
@@ -545,11 +577,9 @@ class AllQueue:
                     results.append({"target": item.target_name, "error": "terminal busy"})
                     break
                 exec_id = runner.start(command)
-                app.state.pipeline.breaker.record(item.action, approved)
                 if app.state.bypass.active:
                     if not app.state.bypass.tick(True):
                         app.state.bypass.off()
-                        app.state.bus.publish("bypass_stopped", reason="лимит/ошибки")
                         results.append({"target": item.target_name, "error": "bypass limit"})
                         break
                 app.state.journal.append({"event": "route", "exec_id": exec_id,
@@ -559,6 +589,7 @@ class AllQueue:
                 rec = await _wait_terminal(runner, exec_id, wait_seconds)
                 view = rec_view(rec, vault)
                 tail = (view["output_tail"] or "")
+                app.state.stats.record(plan.raw, view["exit_code"])                
                 results.append({"target": item.target_name, "state": view["state"],
                                 "exit_code": view["exit_code"], "tail": tail[:400]})
             app.state.bus.publish("all_done", results=results)
@@ -642,7 +673,6 @@ def api_reject(req: RejectRequest, _: None = Depends(require_token)):
     ap = app.state.approvals.pop(req.id)
     if not ap:
         raise HTTPException(404, "unknown approval")
-    app.state.pipeline.breaker.record(ap.action, True)
     app.state.history.add({"raw": ap.raw,
                            "target": ap.item.target_name if ap.item else "local",
                            "state": "rejected"})
@@ -913,8 +943,6 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         return {"ok": False, "reply_text": f"[bridge] ✗ отклонено: {reason}"}
 
     item = plan.items[0]
-    br = app.state.pipeline.breaker
-    tripped = br.tripped()
     bp = app.state.bypass
 
     # BYPASS: если позволяет — исполняем всё (confirm/confirm_id тоже)
@@ -932,11 +960,9 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         vault: SecretVault = app.state.vault
         command = vault.resolve(item.rewritten)
         exec_id = runner.start(command)
-        br.record("auto", False)
         if bp.active:
             if not bp.tick(True):
                 bp.off()
-                app.state.bus.publish("bypass_stopped", reason="лимит/ошибки")
         rec = await _wait_terminal(runner, exec_id, req.wait_seconds)
         app.state.bus.publish("exec_done", source="ext", adapter=req.adapter,
                               exec_id=exec_id, raw=raw, target=item.target_name,
@@ -951,7 +977,6 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 
     # без bypass и не-auto → карточка (адресуется адаптеру-отправителю)
-    tripped_txt = f" (circuit breaker: {tripped})" if tripped else ""
     ap = app.state.approvals.add(raw, item)
     ap.meta["adapter"] = req.adapter
     app.state.history.add({"raw": raw, "target": item.target_name,
@@ -961,7 +986,7 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
                               "tier": item.tier, "action": item.action,
                               "source": "ext", "adapter": req.adapter})
     return {"ok": True, "executed": False, "approval_id": ap.id,
-            "reply_text": (f"[bridge] @{item.target_name} {item.tier}→{item.action}{tripped_txt} — "
+            "reply_text": (f"[bridge] @{item.target_name} {item.tier}→{item.action} — "
                            f"ждёт карточки в панели: введи пин {ap.code} и «Выполнить».")}
 
 

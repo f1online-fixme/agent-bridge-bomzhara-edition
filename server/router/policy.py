@@ -9,11 +9,11 @@ tier классифицируется по САМОЙ команде (inner), н
 action через матрицу. Overlay по тегам может только повышать строгость
 (auto < confirm < confirm_id).
 """
+
 from __future__ import annotations
-
 import re
+import time
 from dataclasses import dataclass
-
 from server.router.targets import Target
 
 _RANK = {"auto": 0, "confirm": 1, "confirm_id": 2}
@@ -65,13 +65,11 @@ DEFAULT_READ_ONLY = [
     r"^find\b(?!.*(\s-delete\b|\s-exec\b|\s-ok\b))",
 ]
 
-
 @dataclass(frozen=True)
 class Decision:
     tier: str      # read_only | reversible | destructive | system
     action: str    # auto | confirm | confirm_id
     rule: str
-
 
 class PolicyEngine:
     def __init__(self, cfg: dict | None = None):
@@ -105,38 +103,35 @@ class PolicyEngine:
                 rule += f"+overlay:{tag}"
         return Decision(tier, action, rule)
 
+class SessionStats:
+    """Информационные счётчики сессии для оператора:
+    total / errors / repeats. НИЧЕГО не останавливает —
+    оценку пробуксовки и остановку делает только оператор."""
+    def __init__(self):
+        self.total = 0
+        self.errors = 0
+        self.repeats = 0
+        self._last_raw = ""
+        self.last_command_ts = None
 
-class CircuitBreaker:
-    """Счётчики: N авто-команд подряд без участия человека / N за час.
-    Любое человеческое действие (approved) сбрасывает серию."""
-
-    def __init__(self, max_consecutive: int = 10, max_per_hour: int = 60):
-        self.max_consecutive = max_consecutive
-        self.max_per_hour = max_per_hour
-        self._consec = 0
-        self._window: list[float] = []
-
-    def record(self, action: str, approved: bool) -> None:
-        import time
-        now = time.time()
-        if action == "auto" and not approved:
-            self._consec += 1
+    def record(self, raw: str, exit_code) -> None:
+        self.total += 1
+        if exit_code not in (0, None):
+            self.errors += 1
+        if raw and raw == self._last_raw:
+            self.repeats += 1
         else:
-            self._consec = 0
-        self._window.append(now)
-        self._window[:] = [t for t in self._window if now - t < 3600]
+            self.repeats = 0
+        self._last_raw = raw
+        self.last_command_ts = time.time()
 
-    def tripped(self) -> str | None:
-        if self._consec >= self.max_consecutive:
-            return f"{self._consec} авто-команд подряд без участия человека"
-        if len(self._window) >= self.max_per_hour:
-            return f"{len(self._window)} команд за час"
-        return None
+    def reset(self) -> None:
+        self.total = 0
+        self.errors = 0
+        self.repeats = 0
+        self._last_raw = ""
+        self.last_command_ts = None
 
-    @property
-    def consecutive(self) -> int:
-        return self._consec
-
-    @property
-    def window_size(self) -> int:
-        return len(self._window)        
+    def view(self) -> dict:
+        return {"total": self.total, "errors": self.errors,
+                "repeats": self.repeats, "last_command_ts": self.last_command_ts}

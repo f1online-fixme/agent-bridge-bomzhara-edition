@@ -173,8 +173,14 @@ async function pollState() {
   badge($("#b-shell"), "shell " + (d.health.shell_alive ? "жив" : "УМЕР"), d.health.shell_alive ? "ok" : "err");
   badge($("#b-ready"), d.health.ready ? "ready" : "init…", d.health.ready ? "ok" : "warn");
   badge($("#b-busy"), d.health.busy ? ("занят " + d.health.current) : "свободен", d.health.busy ? "warn" : "ok");
-  const br = d.breaker;
-  badge($("#b-breaker"), `CB ${br.consecutive}/${br.max_consecutive}`, br.tripped ? "err" : "ok");
+  const stt = d.stats || {};
+  $("#st-total").textContent = stt.total ?? 0;
+  $("#st-err").textContent = stt.errors ?? 0;
+  $("#st-rep").textContent = stt.repeats ?? 0;
+  const lc = stt.last_command_ts;
+  $("#st-last").textContent = lc ? Math.max(0, Math.round(Date.now() / 1000 - lc)) : "—";  
+  badge($("#b-breaker"), `📋 ${stt.total ?? 0} | ⚠ ${stt.errors ?? 0} | ↻ ${stt.repeats ?? 0}`,
+        (stt.errors ?? 0) > 5 ? "warn" : "ok");
 
   // BYPASS-бейдж
   const bb = $("#b-bypass");
@@ -510,3 +516,10 @@ if ($("#hist-q") && $("#btn-hclear")) {
   };
   renderHistory();
 }
+
+
+// статистика: сброс счётчиков
+ $("#btn-stats-reset").onclick = async () => {
+  await api("POST", "/api/stats/reset");
+  pollState();
+};

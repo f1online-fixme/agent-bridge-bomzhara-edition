@@ -1,7 +1,7 @@
 import pytest
 
 from server.router.pipeline import Pipeline
-from server.router.policy import CircuitBreaker, PolicyEngine
+from server.router.policy import PolicyEngine
 from server.router.secrets import SecretError, SecretVault
 from server.router.targets import ConfigError, TargetRegistry, parse_raw, rewrite
 
@@ -44,7 +44,7 @@ def make_pipeline(tmp_path, hosts=HOSTS, secrets=None):
     if secrets:
         vp.write_text(secrets, encoding="utf-8")
     reg = TargetRegistry(hp)
-    return Pipeline(reg, PolicyEngine(), SecretVault(vp), CircuitBreaker())
+    return Pipeline(reg, PolicyEngine(), SecretVault(vp))
 
 
 def test_parse_raw():

@@ -65,10 +65,32 @@ function fillInput(el, text) {
   }
 }
 
+function autoSend() {
+  // gpt: клик send-кнопки; фолбэк — insertParagraph-путь
+  if (ADAPTER.kind === "contenteditable") {
+    const btn = document.querySelector('[data-testid="send-button"]') ||
+                document.querySelector('button[aria-label="Send prompt"]') ||
+                document.querySelector('form button[type="submit"]');
+    if (btn && !btn.disabled) { btn.click(); return true; }
+    const ta = ADAPTER.input();
+    if (!ta) return false;
+    ta.focus();
+    ta.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertParagraph", data: null }));
+    document.execCommand("insertParagraph", false, null);
+    return true;
+  }
+  // zai: синтетический Enter (проверено — работает)
+  const ta = ADAPTER.input();
+  if (!ta) return false;
+  ta.focus();
+  ta.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+  }));
+  return true;
+}
+
 function selectorsOk() {
-  // «Сломан» = нет композера (главный рабочий элемент адаптера).
-  // Пустой чат (нет .chat-assistant) — норма, не поломка.
-  return !!ADAPTER.input();
+  return !!ADAPTER.input() && !!ADAPTER.lastMsg();
 }
 
 // heartbeat:
@@ -171,16 +193,6 @@ async function pollEvents() {
     const res = await new Promise((resolve) => {
       chrome.runtime.sendMessage({ type: "pollEvents", since: lastEventId }, (x) => resolve(x));
     });
-
-    // ресинхрон: курсор уехал дальше шины (сервер рестартовал, шина обнулилась)
-    if (res && res.events_len !== undefined && res.events_len !== null &&
-        lastEventId > res.events_len) {
-      console.log("[bridge-ext] events-курсор уехал — сброс (сервер рестартовал)");
-      lastEventId = 0;
-      seenEvents.clear();
-      return pollEvents();
-    }
-
     if (res && res.events) {
       for (const ev of res.events) {
         lastEventId = Math.max(lastEventId, ev.id);
@@ -216,21 +228,18 @@ function handleEvent(ev) {
     const cleanCmd = (ev.raw || "").replace(/^@[a-z0-9_]+\s+/i, "");
     const tail = (ev.output_tail || "(нет вывода)").trim();
     const short = tail.length > 900 ? tail.slice(-700) + "\n…\n" : tail;
-    fillInput(ADAPTER.input(), `[bridge] ✓ @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`);
+    const report = `[bridge] ✓ @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`;
+    const inserted = fillInput(ADAPTER.input(), report);
 
-    // FULL: авто-отправка через 30 сек (SOFT: ждёт Enter оператора)
-    if (window.__BYPASS_FULL__) {
+    // FULL: авто-отправка через 30 сек — только если вставка удалась
+    // (поле гарантированно непустое — мы сами его заполнили)
+    if (window.__BYPASS_FULL__ && inserted) {
       console.log("[bridge-ext] FULL: авто-отправка через 30с");
       setTimeout(() => {
         if (!window.__BYPASS_FULL__) { console.log("[bridge-ext] FULL выключен — отмена"); return; }
-        const ta = document.querySelector("#chat-input");
-        if (!ta || !ta.value.trim()) { console.log("[bridge-ext] поле пусто — отмена"); return; }
-        ta.focus();
-        ta.dispatchEvent(new KeyboardEvent("keydown", {
-          key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
-        }));
-        console.log("[bridge-ext] FULL: авто-Enter отправлен");
-      }, 30000);
+        if (autoSend()) console.log("[bridge-ext] FULL: авто-отправка выполнена");
+        else console.warn("[bridge-ext] авто-отправка не удалась — отправь Enter вручную");
+      }, 20000);
     }
   } else if (ev.kind === "all_done") {
     const rows = (ev.results || []).map(r => `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`).join("\n");
