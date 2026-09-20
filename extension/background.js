@@ -41,22 +41,44 @@ async function swPollOnce() {
   } catch {}
 }
 
-chrome.alarms?.create && chrome.alarms.create("swPoll", { periodInMinutes: 0.5 });
-chrome.alarms?.onAlarm?.addListener?.((a) => { if (a.name === "swPoll") swPollOnce(); });
-
-setInterval(swPollOnce, 1500);   // живёт пока SW жив
+setInterval(swPollOnce, 1500);
+swPollOnce();
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // токен для content
   if (msg.type === "getToken") {
-    chrome.storage.local.get("bridge_token").then(({ bridge_token }) => sendResponse({ token: bridge_token || "" }));
+    chrome.storage.local.get("bridge_token").then(({ bridge_token }) =>
+      sendResponse({ token: bridge_token || "" }));
     return true;
   }
+
+  // состояние bypass для content (прокси — content не имеет CORS-доступа)
+  if (msg.type === "getBypassState") {
+    (async () => {
+      try {
+        const { bridge_token } = await chrome.storage.local.get("bridge_token");
+        const r = await fetch(BRIDGE + "/api/state", {
+          headers: { "X-Bridge-Token": bridge_token },
+        });
+        const d = await r.json().catch(() => ({}));
+        sendResponse(d.bypass || { active: false, level: "off" });
+      } catch (e) {
+        sendResponse({ active: false, level: "off", error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  // команды и файлы → мост
   if (msg.type === "extCommand" || msg.type === "extFile") {
     (async () => {
       try {
         let bridge_token = await chrome.storage.local.get("bridge_token").then(x => x.bridge_token);
         if (!bridge_token) bridge_token = await ensureToken();
-        if (!bridge_token) { sendResponse({ ok: false, reply_text: "[bridge] токен не задан — popup → Apply" }); return; }
+        if (!bridge_token) {
+          sendResponse({ ok: false, reply_text: "[bridge] токен не задан — popup → Apply" });
+          return;
+        }
         const endpoint = msg.type === "extFile" ? "/ext/file" : (msg.exec ? "/ext/exec" : "/ext/command");
         const r = await fetch(BRIDGE + endpoint, {
           method: "POST",
@@ -71,6 +93,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })();
     return true;
   }
+
+  // heartbeat → мост
   if (msg.type === "heartbeat") {
     (async () => {
       try {
@@ -84,10 +108,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })();
     return;
   }
+
+  // раздача событий по вкладкам (резерв; основной путь — SW-поллер)
   if (msg.type === "busEvent") {
-    chrome.tabs.query({ url: ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*"] }, (tabs) => {
-      for (const t of tabs) chrome.tabs.sendMessage(t.id, msg).catch(() => {});
-    });
+    chrome.tabs.query({ url: ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*"] },
+      (tabs) => {
+        for (const t of tabs) chrome.tabs.sendMessage(t.id, msg).catch(() => {});
+      });
     return;
   }
 });

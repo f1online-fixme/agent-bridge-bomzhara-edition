@@ -36,7 +36,11 @@ const ADAPTERS = {
     blocks: (el) => {
       const out = [];
       el.querySelectorAll(".monaco-editor").forEach((m) => {
-        const body = [...m.querySelectorAll(".view-line")].map((l) => l.innerText).join("\n").trim();
+        const body = [...m.querySelectorAll(".view-line")]
+          .map((l) => l.innerText)
+          .join("\n")
+          .replace(/\u00A0/g, " ")     // NBSP → обычный пробел (Monaco-артефакт)
+          .trim();
         if (body) out.push(body);
       });
       if (!out.length) {
@@ -65,7 +69,32 @@ function ctxAlive() {
 // getToken (стартовый):
 if (ctxAlive()) {
   chrome.runtime.sendMessage({ type: "getToken" }, (r) => { BRIDGE_TOKEN = (r && r.token) || ""; });
+  chrome.runtime.sendMessage({ type: "getToken" }, (r) => {
+    BRIDGE_TOKEN = (r && r.token) || "";
+    syncBypassLevel();   // первая сверка после получения токена
+  });  
 }
+
+// синхронизация bypass-уровня с сервером (переживает F5/SPA-переходы/перезапуски)
+async function syncBypassLevel() {
+  if (!ctxAlive()) return;
+  try {
+    const r = await new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: "getBypassState" }, (x) => resolve(x));
+    });
+    if (r && r.active !== undefined) {
+      const was = window.__BYPASS_FULL__;
+      window.__BYPASS_FULL__ = r.active && r.level === "full";
+      if (was !== window.__BYPASS_FULL__) {
+        console.log("[bridge-ext] bypass-уровень синхронизирован:", r.level, "| FULL:", window.__BYPASS_FULL__);
+      }
+    }
+  } catch {}
+}
+
+// периодическая сверка (раз в 30 сек — лёгкий запрос) + при получении токена
+setInterval(syncBypassLevel, 30000);
+syncBypassLevel();
 
 function hash(s) {
   let h = 0;
@@ -139,17 +168,21 @@ setInterval(() => {
 
 function extractCommands(msgEl) {
   const out = [];
+  // NBSP-нормализация: Monaco и некоторые рендеры выдают U+00A0 вместо пробела
+  const normalize = (s) => (s || "").replace(/\u00A0/g, " ").trim();
   for (const b of ADAPTER.blocks(msgEl)) {
-    if (b.startsWith("@file ")) continue;            // file-канал: только панель
-    if (/^@[a-z0-9_]+\s/i.test(b) && !b.includes("\n")) {
-      if (/^@[a-z0-9_]+\(/i.test(b)) continue;       // слитная скобка = декоратор
-      if (/[→←✓✗⚠]/.test(b)) continue;              // стрелки/эмодзи = пояснение
-      if (/;\s*$/.test(b)) continue;                 // пояснительный хвост
-      out.push({ kind: "cmd", body: b });
+    const body = normalize(b);
+    if (body.startsWith("@file ")) continue;            // file-канал: только панель
+    if (/^@[a-z0-9_]+\s/i.test(body) && !body.includes("\n")) {
+      if (/^@[a-z0-9_]+\(/i.test(body)) continue;       // слитная скобка = декоратор
+      if (/[→←✓✗⚠]/.test(body)) continue;              // стрелки/эмодзи = пояснение
+      if (/;\s*$/.test(body)) continue;                 // пояснительный хвост
+      out.push({ kind: "cmd", body });
     }
   }
   if (!out.length) {
-    for (const ln of (msgEl.innerText || "").split("\n").map((s) => s.trim())) {
+    for (const ln0 of (msgEl.innerText || "").split("\n")) {
+      const ln = normalize(ln0);
       if (ln.startsWith("@file ")) continue;
       if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
       if (/^@[a-z0-9_]+\(/i.test(ln)) continue;
