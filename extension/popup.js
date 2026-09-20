@@ -1,21 +1,34 @@
 const st = document.getElementById("st");
+
 async function readToken() {
   try {
     if (chrome.storage && chrome.storage.local)
       return (await chrome.storage.local.get("bridge_token")).bridge_token || "";
   } catch {}
-  return "dev-token-1";   // fallback
+  return "dev-token-1";
 }
-readToken().then((t) => { document.getElementById("t").value = t; });
+
+async function loadAll() {
+  const s = await chrome.storage.local.get(["bridge_token", "ad_zai", "ad_gpt", "ad_qwen"]);
+  document.getElementById("t").value = s.bridge_token || "";
+  document.getElementById("ad-zai").checked = s.ad_zai !== false;
+  document.getElementById("ad-gpt").checked = s.ad_gpt !== false;
+  document.getElementById("ad-qwen").checked = s.ad_qwen !== false;
+}
+
 document.getElementById("s").onclick = async () => {
   const v = document.getElementById("t").value.trim();
   if (!v) { st.textContent = "empty"; return; }
-  let saved = false;
-  try {
-    if (chrome.storage && chrome.storage.local) {
-      await chrome.storage.local.set({ bridge_token: v });
-      saved = true;
-    }
-  } catch {}
-  st.textContent = saved ? "OK" : "OK (in-memory)";
+  await chrome.storage.local.set({ bridge_token: v });
+  st.textContent = "OK";
+  setTimeout(() => { st.textContent = ""; }, 2000);
 };
+
+["ad-zai", "ad-gpt", "ad-qwen"].forEach((id) => {
+  document.getElementById(id).onchange = async (e) => {
+    const key = id === "ad-zai" ? "ad_zai" : id === "ad-gpt" ? "ad_gpt" : "ad_qwen";
+    await chrome.storage.local.set({ [key]: e.target.checked });
+  };
+});
+
+loadAll();

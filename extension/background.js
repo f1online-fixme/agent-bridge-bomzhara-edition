@@ -17,6 +17,35 @@ async function ensureToken() {
 }
 ensureToken();
 
+// ---- единый SW-поллер: забирает события и раздаёт ВСЕМ вкладкам ----
+let swLastEventId = 0;
+
+async function swPollOnce() {
+  try {
+    const token = await ensureToken();
+    if (!token) return;
+    const r = await fetch(BRIDGE + "/ext/events_since/" + swLastEventId,
+      { headers: { "X-Bridge-Token": token } });
+    const d = await r.json().catch(() => null);
+    if (d && d.events && d.events.length) {
+      swLastEventId = d.events[d.events.length - 1].id;
+      const tabs = await chrome.tabs.query({ url: [
+        "https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*"
+      ]});
+      for (const t of tabs) {
+        for (const ev of d.events) {
+          chrome.tabs.sendMessage(t.id, { type: "busEvent", event: ev }).catch(() => {});
+        }
+      }
+    }
+  } catch {}
+}
+
+chrome.alarms?.create && chrome.alarms.create("swPoll", { periodInMinutes: 0.5 });
+chrome.alarms?.onAlarm?.addListener?.((a) => { if (a.name === "swPoll") swPollOnce(); });
+
+setInterval(swPollOnce, 1500);   // живёт пока SW жив
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "getToken") {
     chrome.storage.local.get("bridge_token").then(({ bridge_token }) => sendResponse({ token: bridge_token || "" }));
@@ -55,21 +84,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })();
     return;
   }
-  if (msg.type === "pollEvents") {
-    (async () => {
-      try {
-        const { bridge_token } = await chrome.storage.local.get("bridge_token");
-        const r = await fetch("http://127.0.0.1:8765/ext/events_since/" + (msg.since ?? 0),
-          { headers: { "X-Bridge-Token": bridge_token } });
-        const data = await r.json().catch(() => null);
-        // длина шины — для детекта «курсор уехал в будущее» (после рестарта сервера)
-        const len = await fetch("http://127.0.0.1:8765/api/health",
-          { headers: { "X-Bridge-Token": bridge_token } }).then(x => x.json()).then(x => x.events_len).catch(() => null);
-        sendResponse({ ...(data || {}), events_len: len });
-      } catch (e) {
-        sendResponse({ error: e.message });
-      }
-    })();
-    return true;
+  if (msg.type === "busEvent") {
+    chrome.tabs.query({ url: ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*"] }, (tabs) => {
+      for (const t of tabs) chrome.tabs.sendMessage(t.id, msg).catch(() => {});
+    });
+    return;
   }
 });

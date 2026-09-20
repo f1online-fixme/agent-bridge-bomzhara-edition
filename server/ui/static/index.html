@@ -14,7 +14,7 @@
   <span id="b-shell" class="badge">shell ?</span>
   <span id="b-ready" class="badge">ready ?</span>
   <span id="b-busy" class="badge">свободен</span>
-  <span id="b-breaker" class="badge">CB 0/10</span>
+  <span id="b-breaker" class="badge">📋 0 | ⚠ 0 | ↻ 0</span>
   <span id="b-token" class="badge">токен ?</span>
   <span id="b-adapter" class="badge">адаптеры ?</span>
   <span id="b-bypass" class="badge err hidden">⚡ BYPASS</span>
@@ -26,19 +26,21 @@
 </header>
 <main>
   <section id="left">
-    <div id="terminal"></div>
-    <div class="hint">Печатайте прямо в терминале — ввод уходит в живую сессию</div>
-    <div class="stats-bar">
-      Команды&gt; Всего: <span id="st-total">0</span>, Ошибок: <span id="st-err">0</span>,
-      Повторов: <span id="st-rep">0</span>,
-      Время последней: <span id="st-last">—</span> сек.
-      <button id="btn-stats-reset">Обнулить всё</button>
-    </div>	
+    <div id="terminal-wrap">
+      <div id="terminal"></div>
+      <div class="stats-bar">
+        Команды&gt; Всего: <span id="st-total">0</span>, Ошибок: <span id="st-err">0</span>,
+        Повторов: <span id="st-rep">0</span>,
+        Время последней: <span id="st-last">—</span> сек.
+        <button id="btn-stats-reset">Обнулить всё</button>
+      </div>
+      <div class="hint">Печатайте прямо в терминале — ввод уходит в живую сессию</div>
+    </div>
   </section>
   <section id="right">
     <div class="card">
       <h3>Выполнение</h3>
-      <input id="command-input" placeholder="@vps_1 ufw status verbose — или — файл из буфера">
+      <textarea id="command-input" rows="1" placeholder="@vps_1 ufw status verbose — или — файл из буфера"></textarea>
       <textarea id="file-content" rows="6" class="hidden" placeholder="содержимое файла"></textarea>
       <div class="row">
         <button id="btn-clip">Из буфера</button>

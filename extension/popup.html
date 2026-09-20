@@ -4,9 +4,11 @@
 <meta charset="utf-8">
 <style>
   body { width: 280px; font: 13px system-ui, sans-serif; padding: 10px; margin: 0; }
-  input { width: 100%; box-sizing: border-box; padding: 6px; margin-top: 6px; }
+  input[type=text] { width: 100%; box-sizing: border-box; padding: 6px; margin-top: 6px; }
   button { padding: 6px 14px; margin-top: 8px; cursor: pointer; }
   #st { margin-left: 8px; color: #2a7; }
+  .row { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ddd; }
+  label { display: flex; gap: 6px; align-items: center; margin-top: 6px; cursor: pointer; }
   #info { margin-top: 10px; color: #666; font-size: 12px; }
 </style>
 </head>
@@ -14,7 +16,10 @@
 <h3 style="margin:0 0 8px">agent-bridge</h3>
 <label>Bridge token:<input id="t" placeholder="dev-token-1"></label>
 <button id="s">Apply</button><span id="st"></span>
-<div id="info">chat.z.ai adapter active</div>
+<div class="row"><b>Адаптеры:</b></div>
+<label><input type="checkbox" id="ad-zai" checked> chat.z.ai (Z.ai)</label>
+<label><input type="checkbox" id="ad-gpt" checked> chatgpt.com (ChatGPT)</label>
+<label><input type="checkbox" id="ad-qwen" checked> chat.qwen.ai (Qwen)</label>
+<div id="info">Выключенный адаптер не активен на своём сайте.</div>
 <script src="popup.js"></script>
-</body>
-</html>
+</body></html>

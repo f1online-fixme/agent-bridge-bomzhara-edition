@@ -218,15 +218,13 @@ class BypassState:
     """Режим BYPASS: команды без подтверждений.
     soft — всё авто, отчёты ждут Enter оператора (destructive/prod — пин).
     full — полная автономия: авто-отправка отчётов в чат.
-    Лимитатор: счётчик команд (антивирус зацикливания), 3 ошибки подряд — стоп."""
+    counter — только для отображения оператору. НИЧЕГО не останавливает."""
     def __init__(self):
         self.active = False
         self.level = "off"          # off | soft | full
         self.prod_ok = False
         self.started = 0.0
         self.counter = 0
-        self.limit = 100
-        self.errors_streak = 0
 
     def on(self, level: str, prod_ok: bool) -> None:
         self.active = True
@@ -234,24 +232,15 @@ class BypassState:
         self.prod_ok = prod_ok
         self.started = time.time()
         self.counter = 0
-        self.errors_streak = 0
 
     def off(self) -> None:
         self.active = False
         self.level = "off"
         self.prod_ok = False
         self.counter = 0
-        self.errors_streak = 0
 
     def tick(self) -> None:
-        """Учёт команды. False = лимит/стоп-условие (выключить bypass)."""
         self.counter += 1
-        self.errors_streak = 0 if ok else self.errors_streak + 1
-        if self.counter >= self.limit:
-            return False
-        if self.errors_streak >= 3:
-            return False
-        return True
 
 
 app.state.bypass = BypassState()
@@ -454,8 +443,7 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
         raise HTTPException(409, f"terminal busy: {runner.current_id}")
     exec_id = runner.start(command)
     if app.state.bypass.active:
-        if not app.state.bypass.tick(True):
-            app.state.bypass.off()
+        app.state.bypass.tick()
     app.state.journal.append({
         "event": "route", "exec_id": exec_id, "raw": raw,
         "target": item.target_name, "tier": item.tier,
@@ -490,8 +478,8 @@ def api_state(_: None = Depends(require_token)):
         "health": {"shell_alive": s.is_alive(), "ready": s.ready.is_set(),
                    "busy": r.busy(), "current": r.current_id},
         "paused": app.state.paused,
-        "bypass": {"active": bp.active, "level": bp.level, "prod_ok": bp.prod_ok,
-                   "counter": bp.counter, "limit": bp.limit},
+        "bypass": {"active": bp.active, "level": bp.level,
+                   "prod_ok": bp.prod_ok, "counter": bp.counter},
         "term": {"cols": app.state.cfg["terminal"]["cols"],
                  "rows": app.state.cfg["terminal"]["rows"],
                  "stream_len": len(app.state.session.raw)},
@@ -578,10 +566,7 @@ class AllQueue:
                     break
                 exec_id = runner.start(command)
                 if app.state.bypass.active:
-                    if not app.state.bypass.tick(True):
-                        app.state.bypass.off()
-                        results.append({"target": item.target_name, "error": "bypass limit"})
-                        break
+                    app.state.bypass.tick()
                 app.state.journal.append({"event": "route", "exec_id": exec_id,
                                           "raw": plan.raw, "target": item.target_name,
                                           "tier": item.tier, "action": item.action,
@@ -733,7 +718,7 @@ def api_bypass_on(req: BypassRequest, _: None = Depends(require_token)):
     app.state.journal.append({"event": "bypass_on", "level": req.level,
                               "prod_ok": req.prod_ok})
     app.state.bus.publish("bypass_on", level=req.level, prod_ok=req.prod_ok)
-    return {"bypass": "on", "level": req.level, "prod_ok": req.prod_ok, "limit": bp.limit}
+    return {"bypass": "on", "level": req.level, "prod_ok": req.prod_ok}
 
 
 @app.post("/api/bypass/off")
@@ -921,7 +906,8 @@ class ExtExecRequest(ExtCommandRequest):
 
 @app.post("/ext/exec")
 async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(require_token)):
-    """Команда из чата → полный цикл. auto/BYPASS → исполнение; иначе карточка."""
+    """Команда из чата → полный цикл. auto/BYPASS → исполнение; иначе карточка.
+    Дедуп: то же сообщение в 90-секундном окне = дубль; позже — осознанный повтор."""
     origin = request.headers.get("origin", "")
     if not origin.startswith("chrome-extension://"):
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
@@ -944,11 +930,9 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
 
     item = plan.items[0]
     bp = app.state.bypass
-
-    # BYPASS: если позволяет — исполняем всё (confirm/confirm_id тоже)
     bypass_exec = bp.active and _bypass_allows(item)
 
-    if (item.action == "auto" and not tripped) or bypass_exec:
+    if (item.action == "auto" and not bp.active) or (bp.active and bypass_exec):
         app.state.journal.append({"event": "ext_command", "adapter": req.adapter,
                                   "raw": raw, "msg_hash": req.msg_hash, "url": req.url,
                                   "target": item.target_name, "tier": item.tier,
@@ -961,14 +945,14 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         command = vault.resolve(item.rewritten)
         exec_id = runner.start(command)
         if bp.active:
-            if not bp.tick(True):
-                bp.off()
+            bp.tick()
         rec = await _wait_terminal(runner, exec_id, req.wait_seconds)
         app.state.bus.publish("exec_done", source="ext", adapter=req.adapter,
                               exec_id=exec_id, raw=raw, target=item.target_name,
                               state=rec.state, exit_code=rec.exit_code,
                               output_tail=rec.output_tail)
         view = rec_view(rec, vault)
+        app.state.stats.record(raw, view["exit_code"])
         tail = (view["output_tail"] or "(нет вывода)").strip()
         if len(tail) > 1500:
             tail = tail[:700] + "\n…\n" + tail[-700:]

@@ -135,6 +135,13 @@ function esc(s) { const d = document.createElement("div"); d.textContent = s ?? 
 
 let pendingSig = "";
 const typedBuf = {};
+
+function autoGrow(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 200) + "px";   // потолок 200px
+}
+
 const historyStore = {};   // hid -> raw команда
 
 function updateAges(box) {
@@ -343,6 +350,7 @@ async function renderHistory() {
       const raw = historyStore[b.dataset.hid];
       if (!raw) return;
       $("#command-input").value = raw;
+      autoGrow($("#command-input"));
       $("#command-input").focus();
     };
   });
@@ -354,6 +362,7 @@ async function runCommand() {
   const cmdInput = $("#command-input");
   const content = $("#file-content").value;
 
+  // ФАЙЛ: контент заполнен (из буфера)
   if (content.trim()) {
     if (!filePathHidden) { msg.textContent = "файл без пути — вставь @file из буфера"; return; }
     msg.textContent = "…";
@@ -364,22 +373,28 @@ async function runCommand() {
       cmdInput.value = "";
       $("#file-content").value = "";
       filePathHidden = "";
+      autoGrow(cmdInput);
     }
     pollState();
     return;
   }
 
+  // КОМАНДА
   const raw = cmdInput.value.trim();
   if (!raw) { msg.textContent = "пусто"; return; }
   msg.textContent = "…";
   const r = await api("POST", "/api/exec", { raw, wait_seconds: 15 });
   msg.textContent = r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
-  if (r.ok) cmdInput.value = "";
+  if (r.ok) {
+    cmdInput.value = "";
+    autoGrow(cmdInput);          // сброс высоты при очистке
+  }
   renderHistory();
   pollState();
 }
 
  $("#btn-run").onclick = runCommand;
+ $("#command-input").addEventListener("input", () => autoGrow($("#command-input"))); 
  $("#command-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runCommand(); }
 });

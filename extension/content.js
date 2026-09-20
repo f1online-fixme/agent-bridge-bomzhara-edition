@@ -1,6 +1,16 @@
-/* v9: мульти-адаптер (zai+gpt), push-поллинг, FULL-автоотправка (синтетический
-   Enter через 30с при bypass full), SOFT — fillInput и ждёт оператора. */
-console.log("[bridge-ext] content v9", location.hostname);
+/* v10: три адаптера (zai+gpt+qwen), push-поллинг, FULL-автоотправка (20с). */
+console.log("[bridge-ext] content v10", location.hostname);
+
+let ADAPTER_ENABLED = true;
+(async () => {
+  try {
+    const st = await chrome.storage.local.get(["ad_zai", "ad_gpt", "ad_qwen"]);
+    const map = { "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt", "chat.qwen.ai": "ad_qwen" };
+    const key = map[HOST];
+    if (key) ADAPTER_ENABLED = st[key] !== false;
+    if (!ADAPTER_ENABLED) console.log("[bridge-ext] адаптер выключен в popup — content не активен");
+  } catch {}
+})();
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -18,6 +28,26 @@ const ADAPTERS = {
     blocks: (el) => [...el.querySelectorAll("pre code")].map((c) => (c.textContent || "").trim()),
     input: () => document.querySelector("#prompt-textarea"),
     kind: "contenteditable",
+  },
+  "chat.qwen.ai": {
+    name: "qwen",
+    lastMsg: () => [...document.querySelectorAll(".qwen-chat-message-assistant")].pop() || null,
+    // блочный код Qwen = Monaco Editor (view-line по строкам); inline = .qwen-markdown-codespan
+    blocks: (el) => {
+      const out = [];
+      el.querySelectorAll(".monaco-editor").forEach((m) => {
+        const body = [...m.querySelectorAll(".view-line")].map((l) => l.innerText).join("\n").trim();
+        if (body) out.push(body);
+      });
+      if (!out.length) {
+        [...el.querySelectorAll("code")]
+          .filter((c) => !/codespan/i.test(c.className))
+          .forEach((c) => { const b = (c.textContent || "").trim(); if (b) out.push(b); });
+      }
+      return out;
+    },
+    input: () => document.querySelector("textarea[class*='message-input']") || document.querySelector("textarea"),
+    kind: "textarea",
   },
 };
 const HOST = location.hostname.replace(/^www\./, "");
@@ -50,6 +80,13 @@ function fillInput(el, text) {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
       setter.call(el, text);
       el.dispatchEvent(new Event("input", { bubbles: true }));
+      // повторная вставка через 200мс — Svelte может затирать при рендере
+      setTimeout(() => {
+        if (el.value !== text) {
+          setter.call(el, text);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }, 200);
       return true;
     }
     el.focus();
@@ -57,7 +94,7 @@ function fillInput(el, text) {
             && document.execCommand("insertText", false, text);
     el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
     if (ok) return true;
-    console.warn("[bridge-ext] вставка не взята редактором — отчёт в консоли:\n" + text);
+    console.warn("[bridge-ext] вставка не взята редактором");
     return false;
   } catch (e) {
     console.warn("[bridge-ext] fillInput error:", e.message);
@@ -79,10 +116,10 @@ function autoSend() {
     document.execCommand("insertParagraph", false, null);
     return true;
   }
-  // zai: синтетический Enter (проверено — работает)
+  
+  // zai/qwen (textarea): синтетический Enter (проверено — работает на обоих)
   const ta = ADAPTER.input();
   if (!ta) return false;
-  ta.focus();
   ta.dispatchEvent(new KeyboardEvent("keydown", {
     key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
   }));
@@ -180,30 +217,7 @@ setInterval(() => {
 }, 700);
 
 /* ---- PUSH ---- */
-let lastEventId = 0;
 const seenEvents = new Set();
-
-async function pollEvents() {
-  while (!BRIDGE_TOKEN) {
-    if (!ctxAlive()) return;
-    await new Promise((x) => setTimeout(x, 1000));
-  }
-  try {
-    if (!ctxAlive()) return;
-    const res = await new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: "pollEvents", since: lastEventId }, (x) => resolve(x));
-    });
-    if (res && res.events) {
-      for (const ev of res.events) {
-        lastEventId = Math.max(lastEventId, ev.id);
-        handleEvent(ev);
-      }
-    } else if (res && res.error) {
-      console.warn("[bridge-ext] poll err:", res.error);
-    }
-  } catch (e) { console.warn("[bridge-ext] poll err:", e.message); }
-  setTimeout(pollEvents, 1500);
-}
 
 function handleEvent(ev) {
   if (ev.adapter && ev.adapter !== ADAPTER.name) return;   // чужой чат — молчим
@@ -229,12 +243,13 @@ function handleEvent(ev) {
     const tail = (ev.output_tail || "(нет вывода)").trim();
     const short = tail.length > 900 ? tail.slice(-700) + "\n…\n" : tail;
     const report = `[bridge] ✓ @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`;
+    console.log("[bridge-ext] try fillInput, композер:", !!ADAPTER.input());
     const inserted = fillInput(ADAPTER.input(), report);
+    console.log("[bridge-ext] fillInput результат:", inserted);
 
-    // FULL: авто-отправка через 30 сек — только если вставка удалась
-    // (поле гарантированно непустое — мы сами его заполнили)
+    // FULL: авто-отправка через 20 сек — только если вставка удалась
     if (window.__BYPASS_FULL__ && inserted) {
-      console.log("[bridge-ext] FULL: авто-отправка через 30с");
+      console.log("[bridge-ext] FULL: авто-отправка через 20с");
       setTimeout(() => {
         if (!window.__BYPASS_FULL__) { console.log("[bridge-ext] FULL выключен — отмена"); return; }
         if (autoSend()) console.log("[bridge-ext] FULL: авто-отправка выполнена");
@@ -254,6 +269,13 @@ function handleEvent(ev) {
   }
 }
 
-pollEvents();
+chrome.runtime.onMessage.addListener((msg) => {
+  console.log("[bridge-ext] onMessage получил:", msg.type);
+  if (msg.type !== "busEvent") return;
+  const ev = msg.event || {};
+  console.log("[bridge-ext] busEvent:", ev.kind, "id:", ev.id, "adapter:", ev.adapter);
+  if (ev.adapter && ev.adapter !== ADAPTER.name) return;
+  handleEvent(msg.event || {});
+});
 
 } // end if ADAPTER

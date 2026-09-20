@@ -1,13 +1,13 @@
 {
   "manifest_version": 3,
   "name": "agent-bridge chat adapter",
-  "version": "0.5.0",
-  "permissions": ["storage"],
-  "host_permissions": ["https://chat.z.ai/*", "https://chatgpt.com/*", "http://127.0.0.1:8765/*"],
+  "version": "0.6.0",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*", "http://127.0.0.1:8765/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html" },
   "content_scripts": [
-    { "matches": ["https://chat.z.ai/*", "https://chatgpt.com/*"],
+    { "matches": ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*"],
       "js": ["content.js"], "run_at": "document_idle" }
   ]
 }
