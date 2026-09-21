@@ -254,8 +254,13 @@ const seenEvents = new Set();
 
 function handleEvent(ev) {
   if (ev.adapter && ev.adapter !== ADAPTER.name) return;   // чужой чат — молчим
-  if (seenEvents.has(ev.id)) return;
   seenEvents.add(ev.id);
+  if (seenEvents.size > 500) {
+    // обрезать старейшие (Set сохраняет порядок вставки)
+    const excess = seenEvents.size - 400;
+    let i = 0;
+    for (const v of seenEvents) { if (i++ >= excess) break; seenEvents.delete(v); }
+  }  
   console.log("[bridge-ext] event:", ev.kind, ev.id);
 
   if (ev.kind === "bypass_on") {

@@ -1,7 +1,6 @@
 :root { --bg:#111; --card:#1b1b1f; --fg:#ddd; --ok:#8fe39a; --warn:#ffd479; --err:#ff9e9e; --accent:#4f8cff; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 "Segoe UI",sans-serif; }
-
 /* ---------- header ---------- */
 header { display:flex; gap:10px; align-items:center; padding:8px 14px; background:#18181c; border-bottom:1px solid #2a2a30; position:sticky; top:0; z-index:5; }
 .brand { font-weight:700; margin-right:8px; }
@@ -13,7 +12,6 @@ header { display:flex; gap:10px; align-items:center; padding:8px 14px; backgroun
 .hidden { display: none !important; }
 @keyframes blink { 50% { opacity: .4; } }
 #b-bypass.err { background:#8c2f39; color:#fff; font-weight:700; }
-
 /* ---------- высотная модель ---------- */
 main {
   display:grid; grid-template-columns:1fr 430px; gap:12px; padding:12px;
@@ -21,8 +19,22 @@ main {
   overflow: hidden;
 }
 #left { height:100%; display:flex; flex-direction:column; min-height:0; }
-#right { height:100%; overflow-y:auto; padding-right:4px; }
 
+#right {
+  height: 100%;
+  display: flex; flex-direction: column;
+  min-height: 0;
+  padding-right: 4px;
+  overflow: hidden;             /* колонка не скроллится сама */
+}
+.card { background: var(--card); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; flex: none; }
+/* карточка Истории — занимает всё оставшееся место колонки */
+.card.hist-flex { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#history { flex: 1; min-height: 0; overflow-y: auto; max-height: none; border: 1px solid #26262b; border-radius: 6px; padding: 4px 6px; }
+/* карточка Выполнение: фикс-высота контента, textarea авторастущая но ограничена */
+.card:first-child textarea#command-input { max-height: 120px; }
+/* История-карточка: заголовок и поиск — фикс, #history — тянется */
+.card.hist-flex h3, .card.hist-flex input#hist-q { flex: none; }
 /* ---------- терминал + статс + hint ---------- */
 #terminal-wrap { display:flex; flex-direction:column; flex:1; min-height:0; }
 #terminal { flex:1; min-height:0; background:#0c0c0c; border-radius:8px; padding:6px; overflow:hidden; }
@@ -31,7 +43,6 @@ main {
 .hint { color:#777; font-size:12px; margin-top:4px; }
 .stats-bar { flex:none; background:#14141a; border:1px solid #2a2a30; border-radius:6px; padding:6px 10px; margin-top:8px; font-size:12px; color:#9aa; }
 .stats-bar button { padding:2px 8px; margin-left:10px; font-size:11px; }
-
 /* ---------- общие элементы ---------- */
 button { background:#2a2a30; color:var(--fg); border:0; border-radius:6px; padding:6px 12px; cursor:pointer; }
 button.primary { background:var(--accent); color:#fff; }
@@ -43,12 +54,9 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .row.buttons { flex-wrap:wrap; }
 .row.buttons input.typed { width:110px; }
 .err-text { color:var(--err); font-size:12px; margin:6px 0; }
-
 /* ---------- карточки ---------- */
-.card { background:var(--card); border-radius:8px; padding:8px 10px; margin-bottom:10px; }
 .card h3 { margin:0 0 8px; font-size:14px; }
 .dim { color:#777; font-weight:400; }
-
 /* ---------- подтверждения ---------- */
 .approval { border:1px solid #333; border-radius:8px; padding:8px; margin-bottom:8px; }
 .approval.pin-required { border:2px solid var(--err); box-shadow:0 0 8px rgba(255,100,100,.15); }
@@ -67,16 +75,12 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .issues, .msg { color:var(--warn); font-size:12px; margin-top:4px; word-break:break-all; }
 .issues { color:var(--err); }
 .empty { color:#666; font-style:italic; }
-
-/* ---------- история ---------- */
-#history { max-height:300px; overflow-y:auto; border:1px solid #26262b; border-radius:6px; padding:4px 6px; }
 .recent { border-bottom:1px solid #26262b; padding:4px 0; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .recent .st.DONE { color:var(--ok); }
 .recent .st.TIMEOUT, .recent .st.INTERRUPTED { color:var(--warn); }
 .recent code { color:#aaa; }
 .recent .do-replay { padding:0 6px; margin-right:6px; background:#2a2a30; color:var(--fg); border-radius:4px; cursor:pointer; }
 .recent .do-replay:hover { background:var(--accent); color:#fff; }
-
 /* ---------- оверлеи/модалки ---------- */
 .overlay { position:fixed; inset:0; background:rgba(0,0,0,.7); display:flex; align-items:center; justify-content:center; }
 .modal { background:var(--card); padding:20px; border-radius:10px; width:320px; }
@@ -85,3 +89,4 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .bypass-opt:hover { border-color:var(--accent); }
 .bypass-opt input[type="radio"], .bypass-opt input[type="checkbox"] { margin-right:8px; vertical-align:middle; }
 #command-input { resize: none; overflow: hidden; min-height: 36px; max-height: 200px; line-height: 1.4; }
+.hist-date { background: #23232a; color: #9ec1ff; font-size: 11px; font-weight: 700; padding: 4px 8px; margin: 6px -6px 2px; border-radius: 4px; }

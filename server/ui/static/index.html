@@ -5,12 +5,12 @@
 <title>agent-bridge</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/vendor/xterm.css">
-<link rel="stylesheet" href="/style.css?v=21">
+<link rel="stylesheet" href="/style.css?v=24">
 </head>
 <body>
 <header>
   <div class="brand">agent-bridge</div>
-  <span id="ver" class="badge">v21</span>
+  <span id="ver" class="badge">v24</span>
   <span id="b-shell" class="badge">shell ?</span>
   <span id="b-ready" class="badge">ready ?</span>
   <span id="b-busy" class="badge">свободен</span>
@@ -54,7 +54,7 @@
       <div id="approvals"><div class="empty">пусто</div></div>
     </div>
 
-    <div class="card">
+    <div class="card hist-flex">
       <h3>История <span id="hist-count" class="dim"></span>
         <button id="btn-hclear" style="float:right">Очистить</button></h3>
       <input id="hist-q" placeholder="поиск по командам...">
@@ -102,6 +102,6 @@
   </div>
 </div>
 <script src="/vendor/xterm.js"></script>
-<script src="/app.js?v=21"></script>
+<script src="/app.js?v=24"></script>
 </body>
 </html>

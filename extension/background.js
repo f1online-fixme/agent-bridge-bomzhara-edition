@@ -20,27 +20,37 @@ ensureToken();
 // ---- единый SW-поллер: забирает события и раздаёт ВСЕМ вкладкам ----
 let swLastEventId = 0;
 
+// ---- SW-поллер: свой курсор на вкладку, события не теряются ----
+const tabCursors = {};   // tabId -> lastEventId
 async function swPollOnce() {
   try {
     const token = await ensureToken();
     if (!token) return;
-    const r = await fetch(BRIDGE + "/ext/events_since/" + swLastEventId,
+    // опрашиваем шину с МИНИМАЛЬНЫМ курсором всех вкладок (не пропускаем события)
+    const tabs = await chrome.tabs.query({ url: [
+      "https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*"
+    ]});
+    if (!tabs.length) return;
+    const minCursor = Math.min(...tabs.map(t => tabCursors[t.id] ?? swLastEventId), swLastEventId);
+    const r = await fetch(BRIDGE + "/ext/events_since/" + minCursor,
       { headers: { "X-Bridge-Token": token } });
     const d = await r.json().catch(() => null);
     if (d && d.events && d.events.length) {
       swLastEventId = d.events[d.events.length - 1].id;
-      const tabs = await chrome.tabs.query({ url: [
-        "https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*"
-      ]});
       for (const t of tabs) {
-        for (const ev of d.events) {
-          chrome.tabs.sendMessage(t.id, { type: "busEvent", event: ev }).catch(() => {});
+        // каждой вкладке — только её НЕПОЛУЧЕННЫЕ события
+        const cur = tabCursors[t.id] ?? 0;
+        const pending = d.events.filter(e => e.id > cur);
+        if (pending.length) {
+          tabCursors[t.id] = pending[pending.length - 1].id;
+          for (const ev of pending) {
+            chrome.tabs.sendMessage(t.id, { type: "busEvent", event: ev }).catch(() => {});
+          }
         }
       }
     }
   } catch {}
 }
-
 setInterval(swPollOnce, 1500);
 swPollOnce();
 

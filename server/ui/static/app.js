@@ -1,6 +1,6 @@
-/* agent-bridge panel — v21
-   v21: BYPASS-режим — тумблер ⚡, модалка Soft/Full, красный бейдж. */
-console.log("[bridge] app.js v21");
+/* agent-bridge panel — v24
+   v24: BYPASS-режим — тумблер ⚡, модалка Soft/Full, красный бейдж. */
+console.log("[bridge] app.js v24");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -337,14 +337,25 @@ async function renderHistory() {
   const qEl = $("#hist-q");
   if (!box || !qEl) return;
   const q = qEl.value.trim();
-  const r = await api("GET", "/api/history?q=" + encodeURIComponent(q) + "&limit=30");
+  const r = await api("GET", "/api/history?q=" + encodeURIComponent(q) + "&limit=150");
   if (!r.ok) return;
   const items = r.data.items || [];
   $("#hist-count").textContent = items.length ? `(${items.length})` : "";
-  box.innerHTML = items.map((x) => {
+
+  // группировка по датам: заголовок-дата перед первым элементом группы
+  let html = "";
+  let lastDate = null;
+  for (const x of items) {
     historyStore[x.id] = x.raw;
-    return `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Повторить">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code>${esc(x.raw)}</code></div>`;
-  }).join("") || '<div class="empty">пусто</div>';
+    const d = (x.date || "").split(" ")[0];   // только дата, без времени
+    if (d !== lastDate) {
+      html += `<div class="hist-date">${esc(d || "без даты")}</div>`;
+      lastDate = d;
+    }
+    html += `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Повторить">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code>${esc(x.raw)}</code></div>`;
+  }
+  box.innerHTML = html || '<div class="empty">пусто</div>';
+
   box.querySelectorAll(".do-replay").forEach((b) => {
     b.onclick = () => {
       const raw = historyStore[b.dataset.hid];

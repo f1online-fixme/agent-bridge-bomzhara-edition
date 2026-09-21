@@ -256,7 +256,7 @@ def _last_active_adapter() -> str | None:
 class History:
     """История команд для панели: append-only JSONL + in-memory хвост,
     загружаемый при старте (переживает перезапуски сервера)."""
-    def __init__(self, log_dir: Path, capacity: int = 200):
+    def __init__(self, log_dir: Path, capacity: int = 500):
         self._path = log_dir / "history.jsonl"
         self._cap = capacity
         self._items: list[dict] = []
@@ -277,7 +277,8 @@ class History:
             print(f"[bridge] History: не удалось прочитать {self._path}: {e}")
 
     def add(self, rec: dict) -> None:
-        rec = {"ts": time.time(), **rec, "id": f"h_{int(time.time()*1000):x}"}
+        rec = {"ts": time.time(), **rec, "id": f"h_{int(time.time()*1000):x}",
+               "date": time.strftime("%d.%m.%Y %H:%M")}        
         with self._lock:
             self._items.append(rec)
             self._items = self._items[-self._cap:]
@@ -287,7 +288,7 @@ class History:
             except OSError:
                 pass
 
-    def view(self, q: str | None = None, limit: int = 50) -> list[dict]:
+    def view(self, q: str | None = None, limit: int = 150) -> list[dict]:
         with self._lock:
             items = list(reversed(self._items))
         if q:
@@ -300,7 +301,7 @@ class History:
             self._items = []
 
 
-app.state.history = History(Path(load_config()["paths"]["log_dir"]))
+app.state.history = History(Path(load_config()["paths"]["log_dir"]), capacity=500)
 
 
 class HeartbeatRequest(BaseModel):
@@ -456,6 +457,8 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
         await asyncio.sleep(0.2)
     view = rec_view(runner.records[exec_id], vault)
     app.state.stats.record(raw, view["exit_code"])
+    app.state.history.add({"raw": raw, "target": item.target_name,
+                           "state": view["state"], "exit_code": view["exit_code"]})
     return view
 
 
@@ -574,7 +577,9 @@ class AllQueue:
                 rec = await _wait_terminal(runner, exec_id, wait_seconds)
                 view = rec_view(rec, vault)
                 tail = (view["output_tail"] or "")
-                app.state.stats.record(plan.raw, view["exit_code"])                
+                app.state.stats.record(plan.raw, view["exit_code"])
+                app.state.history.add({"raw": plan.raw, "target": item.target_name,
+                                       "state": view["state"], "exit_code": view["exit_code"]})                
                 results.append({"target": item.target_name, "state": view["state"],
                                 "exit_code": view["exit_code"], "tail": tail[:400]})
             app.state.bus.publish("all_done", results=results)
@@ -836,7 +841,7 @@ def api_file(req: FileRequest, _: None = Depends(require_token)):
 
 
 @app.get("/api/history")
-def api_history(q: str = "", limit: int = 50, _: None = Depends(require_token)):
+def api_history(q: str = "", limit: int = 150, _: None = Depends(require_token)):
     return {"items": app.state.history.view(q or None, limit)}
 
 
@@ -953,6 +958,8 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
                               output_tail=rec.output_tail)
         view = rec_view(rec, vault)
         app.state.stats.record(raw, view["exit_code"])
+        app.state.history.add({"raw": raw, "target": item.target_name,
+                               "state": view["state"], "exit_code": view["exit_code"]})
         tail = (view["output_tail"] or "(нет вывода)").strip()
         if len(tail) > 1500:
             tail = tail[:700] + "\n…\n" + tail[-700:]
