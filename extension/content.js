@@ -1,16 +1,5 @@
-/* v10: три адаптера (zai+gpt+qwen), push-поллинг, FULL-автоотправка (20с). */
-console.log("[bridge-ext] content v10", location.hostname);
-
-let ADAPTER_ENABLED = true;
-(async () => {
-  try {
-    const st = await chrome.storage.local.get(["ad_zai", "ad_gpt", "ad_qwen"]);
-    const map = { "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt", "chat.qwen.ai": "ad_qwen" };
-    const key = map[HOST];
-    if (key) ADAPTER_ENABLED = st[key] !== false;
-    if (!ADAPTER_ENABLED) console.log("[bridge-ext] адаптер выключен в popup — content не активен");
-  } catch {}
-})();
+/* v11: ЧЕТЫРЕ адаптера (zai/gpt/qwen/gemini), push-поллинг, FULL-автоотправка. */
+console.log("[bridge-ext] content v11", location.hostname);
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -21,6 +10,15 @@ const ADAPTERS = {
       .map((c) => (c.textContent || "").trim()),
     input: () => document.querySelector("#chat-input"),
     kind: "textarea",
+    send: () => {
+      const ta = document.querySelector("#chat-input");
+      if (!ta) return false;
+      ta.focus();
+      ta.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+      }));
+      return true;
+    },
   },
   "chatgpt.com": {
     name: "gpt",
@@ -28,18 +26,28 @@ const ADAPTERS = {
     blocks: (el) => [...el.querySelectorAll("pre code")].map((c) => (c.textContent || "").trim()),
     input: () => document.querySelector("#prompt-textarea"),
     kind: "contenteditable",
+    send: () => {
+      const btn = document.querySelector('[data-testid="send-button"]') ||
+                  document.querySelector('button[aria-label="Send prompt"]');
+      if (btn && !btn.disabled) { btn.click(); return true; }
+      const ta = document.querySelector("#prompt-textarea");
+      if (!ta) return false;
+      ta.focus();
+      const ok = document.execCommand("selectAll", false, null)
+              && document.execCommand("insertParagraph", false, null);
+      return ok;
+    },
   },
   "chat.qwen.ai": {
     name: "qwen",
     lastMsg: () => [...document.querySelectorAll(".qwen-chat-message-assistant")].pop() || null,
-    // блочный код Qwen = Monaco Editor (view-line по строкам); inline = .qwen-markdown-codespan
     blocks: (el) => {
       const out = [];
       el.querySelectorAll(".monaco-editor").forEach((m) => {
         const body = [...m.querySelectorAll(".view-line")]
           .map((l) => l.innerText)
           .join("\n")
-          .replace(/\u00A0/g, " ")     // NBSP → обычный пробел (Monaco-артефакт)
+          .replace(/\u00A0/g, " ")
           .trim();
         if (body) out.push(body);
       });
@@ -52,6 +60,48 @@ const ADAPTERS = {
     },
     input: () => document.querySelector("textarea[class*='message-input']") || document.querySelector("textarea"),
     kind: "textarea",
+    send: () => {
+      const ta = document.querySelector("textarea[class*='message-input']") || document.querySelector("textarea");
+      if (!ta) return false;
+      ta.focus();
+      ta.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+      }));
+      return true;
+    },
+  },
+  "gemini.google.com": {
+    name: "gemini",
+    lastMsg: () => [...document.querySelectorAll("model-response, response-container")].pop() || null,
+    blocks: (el) => {
+      const out = [];
+      // блочные код-блоки Gemini = кастомные code-block (текст в innerText целиком)
+      el.querySelectorAll("code-block").forEach((cb) => {
+        const b = (cb.innerText || "").trim();
+        if (b) out.push(b);
+      });
+      // фолбэк: обычные code вне кастомных обёрток
+      if (!out.length) {
+        [...el.querySelectorAll("code")]
+          .filter((c) => !/codespan/i.test(c.className))
+          .forEach((c) => { const b = (c.textContent || "").trim(); if (b) out.push(b); });
+      }
+      return out;
+    },
+    input: () => document.querySelector("rich-textarea .ql-editor") ||
+                 document.querySelector("rich-textarea [contenteditable='true']") ||
+                 document.querySelector('[contenteditable="true"]'),
+    kind: "contenteditable",
+    send: () => {
+      const ed = document.querySelector("rich-textarea .ql-editor") ||
+                 document.querySelector('[contenteditable="true"]');
+      if (!ed) return false;
+      ed.focus();
+      const ok = document.execCommand("insertParagraph", false, null);
+      const btn = document.querySelector('button[aria-label*="Send" i], button[mattooltip*="Send" i], button[data-test-id="send-button"]');
+      if (btn && !btn.disabled) { btn.click(); return true; }
+      return ok;
+    },
   },
 };
 const HOST = location.hostname.replace(/^www\./, "");
@@ -69,32 +119,7 @@ function ctxAlive() {
 // getToken (стартовый):
 if (ctxAlive()) {
   chrome.runtime.sendMessage({ type: "getToken" }, (r) => { BRIDGE_TOKEN = (r && r.token) || ""; });
-  chrome.runtime.sendMessage({ type: "getToken" }, (r) => {
-    BRIDGE_TOKEN = (r && r.token) || "";
-    syncBypassLevel();   // первая сверка после получения токена
-  });  
 }
-
-// синхронизация bypass-уровня с сервером (переживает F5/SPA-переходы/перезапуски)
-async function syncBypassLevel() {
-  if (!ctxAlive()) return;
-  try {
-    const r = await new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: "getBypassState" }, (x) => resolve(x));
-    });
-    if (r && r.active !== undefined) {
-      const was = window.__BYPASS_FULL__;
-      window.__BYPASS_FULL__ = r.active && r.level === "full";
-      if (was !== window.__BYPASS_FULL__) {
-        console.log("[bridge-ext] bypass-уровень синхронизирован:", r.level, "| FULL:", window.__BYPASS_FULL__);
-      }
-    }
-  } catch {}
-}
-
-// периодическая сверка (раз в 30 сек — лёгкий запрос) + при получении токена
-setInterval(syncBypassLevel, 30000);
-syncBypassLevel();
 
 function hash(s) {
   let h = 0;
@@ -109,13 +134,6 @@ function fillInput(el, text) {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
       setter.call(el, text);
       el.dispatchEvent(new Event("input", { bubbles: true }));
-      // повторная вставка через 200мс — Svelte может затирать при рендере
-      setTimeout(() => {
-        if (el.value !== text) {
-          setter.call(el, text);
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      }, 200);
       return true;
     }
     el.focus();
@@ -123,7 +141,7 @@ function fillInput(el, text) {
             && document.execCommand("insertText", false, text);
     el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
     if (ok) return true;
-    console.warn("[bridge-ext] вставка не взята редактором");
+    console.warn("[bridge-ext] вставка не взята редактором — отчёт в консоли:\n" + text);
     return false;
   } catch (e) {
     console.warn("[bridge-ext] fillInput error:", e.message);
@@ -132,31 +150,11 @@ function fillInput(el, text) {
 }
 
 function autoSend() {
-  // gpt: клик send-кнопки; фолбэк — insertParagraph-путь
-  if (ADAPTER.kind === "contenteditable") {
-    const btn = document.querySelector('[data-testid="send-button"]') ||
-                document.querySelector('button[aria-label="Send prompt"]') ||
-                document.querySelector('form button[type="submit"]');
-    if (btn && !btn.disabled) { btn.click(); return true; }
-    const ta = ADAPTER.input();
-    if (!ta) return false;
-    ta.focus();
-    ta.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertParagraph", data: null }));
-    document.execCommand("insertParagraph", false, null);
-    return true;
-  }
-  
-  // zai/qwen (textarea): синтетический Enter (проверено — работает на обоих)
-  const ta = ADAPTER.input();
-  if (!ta) return false;
-  ta.dispatchEvent(new KeyboardEvent("keydown", {
-    key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
-  }));
-  return true;
+  return ADAPTER.send();
 }
 
 function selectorsOk() {
-  return !!ADAPTER.input() && !!ADAPTER.lastMsg();
+  return !!ADAPTER.input();
 }
 
 // heartbeat:
@@ -168,15 +166,14 @@ setInterval(() => {
 
 function extractCommands(msgEl) {
   const out = [];
-  // NBSP-нормализация: Monaco и некоторые рендеры выдают U+00A0 вместо пробела
   const normalize = (s) => (s || "").replace(/\u00A0/g, " ").trim();
   for (const b of ADAPTER.blocks(msgEl)) {
     const body = normalize(b);
-    if (body.startsWith("@file ")) continue;            // file-канал: только панель
+    if (body.startsWith("@file ")) continue;
     if (/^@[a-z0-9_]+\s/i.test(body) && !body.includes("\n")) {
-      if (/^@[a-z0-9_]+\(/i.test(body)) continue;       // слитная скобка = декоратор
-      if (/[→←✓✗⚠]/.test(body)) continue;              // стрелки/эмодзи = пояснение
-      if (/;\s*$/.test(body)) continue;                 // пояснительный хвост
+      if (/^@[a-z0-9_]+\(/i.test(body)) continue;
+      if (/[→←✓✗⚠]/.test(body)) continue;
+      if (/;\s*$/.test(body)) continue;
       out.push({ kind: "cmd", body });
     }
   }
@@ -250,17 +247,44 @@ setInterval(() => {
 }, 700);
 
 /* ---- PUSH ---- */
+let lastEventId = 0;
 const seenEvents = new Set();
 
+async function pollEvents() {
+  while (!BRIDGE_TOKEN) {
+    if (!ctxAlive()) return;
+    await new Promise((x) => setTimeout(x, 1000));
+  }
+  try {
+    if (!ctxAlive()) return;
+    const res = await new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: "pollEvents", since: lastEventId }, (x) => resolve(x));
+    });
+
+    if (res && res.events_len !== undefined && res.events_len !== null &&
+        lastEventId > res.events_len) {
+      console.log("[bridge-ext] events-курсор уехал — сброс (сервер рестартовал)");
+      lastEventId = 0;
+      seenEvents.clear();
+      return pollEvents();
+    }
+
+    if (res && res.events) {
+      for (const ev of res.events) {
+        lastEventId = Math.max(lastEventId, ev.id);
+        handleEvent(ev);
+      }
+    } else if (res && res.error) {
+      console.warn("[bridge-ext] poll err:", res.error);
+    }
+  } catch (e) { console.warn("[bridge-ext] poll err:", e.message); }
+  setTimeout(pollEvents, 1500);
+}
+
 function handleEvent(ev) {
-  if (ev.adapter && ev.adapter !== ADAPTER.name) return;   // чужой чат — молчим
+  if (ev.adapter && ev.adapter !== ADAPTER.name) return;
+  if (seenEvents.has(ev.id)) return;
   seenEvents.add(ev.id);
-  if (seenEvents.size > 500) {
-    // обрезать старейшие (Set сохраняет порядок вставки)
-    const excess = seenEvents.size - 400;
-    let i = 0;
-    for (const v of seenEvents) { if (i++ >= excess) break; seenEvents.delete(v); }
-  }  
   console.log("[bridge-ext] event:", ev.kind, ev.id);
 
   if (ev.kind === "bypass_on") {
@@ -281,11 +305,8 @@ function handleEvent(ev) {
     const tail = (ev.output_tail || "(нет вывода)").trim();
     const short = tail.length > 900 ? tail.slice(-700) + "\n…\n" : tail;
     const report = `[bridge] ✓ @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`;
-    console.log("[bridge-ext] try fillInput, композер:", !!ADAPTER.input());
     const inserted = fillInput(ADAPTER.input(), report);
-    console.log("[bridge-ext] fillInput результат:", inserted);
 
-    // FULL: авто-отправка через 20 сек — только если вставка удалась
     if (window.__BYPASS_FULL__ && inserted) {
       console.log("[bridge-ext] FULL: авто-отправка через 20с");
       setTimeout(() => {
@@ -307,13 +328,6 @@ function handleEvent(ev) {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg) => {
-  console.log("[bridge-ext] onMessage получил:", msg.type);
-  if (msg.type !== "busEvent") return;
-  const ev = msg.event || {};
-  console.log("[bridge-ext] busEvent:", ev.kind, "id:", ev.id, "adapter:", ev.adapter);
-  if (ev.adapter && ev.adapter !== ADAPTER.name) return;
-  handleEvent(msg.event || {});
-});
+pollEvents();
 
 } // end if ADAPTER

@@ -14,6 +14,7 @@ async function loadAll() {
   document.getElementById("ad-zai").checked = s.ad_zai !== false;
   document.getElementById("ad-gpt").checked = s.ad_gpt !== false;
   document.getElementById("ad-qwen").checked = s.ad_qwen !== false;
+  document.getElementById("ad-gemini").checked = s.ad_gemini !== false;  
 }
 
 document.getElementById("s").onclick = async () => {
