@@ -1,24 +1,26 @@
-@file C:\my-projects\agent-bridge\docs\architecture.md
 # agent-bridge — architecture
 
-doc_version: 2.0 (мульти-адаптеры, SW-поллинг push, ревизия инфраструктуры)
+doc_version: 2.1 (четыре адаптера, bypass soft/full, SessionStats, SW-поллер с
+пер-вкладочными курсорами, ревизия инфраструктуры, RouterOS-канал)
 Формат: живой документ, обновляется через @file-цикл.
 
 ## 1. Назначение
 
-Мост «LLM-чат → локальный сервер → терминал»: модель-агностичное
+Мост «LLM-чат → локальный сервер → терминалы»: модель-агностичное
 управление Windows-хостом, роутерами OpenWrt и VPS-парком через
 веб-чат. Политики исполнения (default-deny, тир-матрицы), пины на
 мутации, полный аудит, push-обратная связь, self-edit (LLM правит
-код проекта через тот же канал).
+код проекта через тот же канал). Три режима доверия:
+обычный / SOFT bypass / FULL bypass.
 
 Роли: LLM — исполнитель с прямым каналом; оператор — супервизор
 (пины, перезапуск сервера, STOP, финальные решения).
 
-## 2. Адаптеры (мульти-адаптерная архитектура)
+## 2. Адаптеры (четыре канала, мульти-адаптерная архитектура)
 
 content.js: таблица ADAPTERS по hostname; экстракция/вставка/пуш —
-адаптер-независимый код поверх таблицы селекторов.
+адаптер-независимый код поверх таблицы селекторов. Popup-переключатели:
+выключенный адаптер — content не активен на своём домене.
 
   chat.z.ai (zai):
     lastMsg: .chat-assistant; код: code без .codespan (CodeMirror-рендер
@@ -27,11 +29,28 @@ content.js: таблица ADAPTERS по hostname; экстракция/вста
   chatgpt.com (gpt):
     lastMsg: [data-message-author-role=assistant]; код: pre code;
     input: #prompt-textarea (contenteditable, execCommand insertText);
-    кнопки send/stop: data-testid (не используются — Enter оператора).
+    авто-отправка: send-клик + insertParagraph (synthetic keydown
+    игнорируется isTrusted-фильтром — тестируется фактически).
+  chat.qwen.ai (qwen):
+    lastMsg: .qwen-chat-message-assistant; код: Monaco Editor
+    (.monaco-editor .view-line, склейка строк) + NBSP-нормализация
+    (U+00A0 → пробел, Monaco-артефакт) + code-фолбэк без codespan;
+    input: textarea[class*=message-input]; авто-отправка: synthetic
+    keydown (проверено OS-клавиатурой и синтетикой).
+  gemini.google.com (gemini):
+    lastMsg: model-response, response-container; код: code-block
+    (кастомный элемент, текст в innerText целиком) + code-фолбэк;
+    input: rich-textarea .ql-editor (Quill); авто-отправка: synthetic
+    keydown на ql-editor (проверено консольной пробой); send-кнопка
+    Gemini — в cdk-overlay-container (вне основного DOM) — querySelector
+    не находит, путь через редактор.
 
 Правила извлечения (общие):
   - команда начинается с @цель+пробел; гард: слитная скобка после
     цели (@app(...) — декоратор-мусор) отсекается;
+  - NBSP-нормализация (U+00A0 → пробел) на входе извлечения;
+  - декоративные символы (стрелки/эмодзи) и хвосты-пояснения
+    после ; — отсекаются (ложные команды из текста LLM);
   - @file-блоки из чата НЕ доставляются (file-канал: буфер→панель) —
     рендеры чатов недетерминированы, автодоставка файлов = анти-паттерн;
   - дедуп по innerText-хэшу сообщения; стабилизация 2 тика (стрим);
@@ -39,15 +58,22 @@ content.js: таблица ADAPTERS по hostname; экстракция/вста
     адаптеру; события без adapter — широковещательные.
 
 background.js: прокси sendMessage→fetch (content-мир не имеет CORS-
-доступа к мосту); getToken; heartbeat-релей; pollEvents-релей.
-popup: токен, Apply/OK (EN, utf-8 — mojibake-урок).
-manifest: permissions [storage]; matches: chat.z.ai + chatgpt.com.
+доступа к мосту); getToken; heartbeat-релей; getBypassState-релей;
+SW-поллер — ЕДИНЫЙ цикл с раздачей busEvent ВСЕМ вкладкам (пер-
+вкладочные курсоры в tabCursors — события не теряются при F5/соне
+вкладок; events_len-ресинхрон при рестарте сервера).
+popup: токен, Apply/OK (EN, utf-8 — mojibake-урок), чекбоксы
+адаптеров (ad_zai/ad_gpt/ad_qwen/ad_gemini → storage → guard content),
+статус сервера (health-чек при открытии).
+manifest: permissions [storage, alarms]; matches: четыре домена.
 
 ## 3. Мост (server/)
 
 main.py: /api/* + /ext/* + EventBus (push-шина) + AllQueue (@all-
-очередь) + History (JSONL-история для панели) + /api/term (SSE VT-
-потока для xterm.js) + CORSMiddleware (GET /ext/* для chat.z.ai).
+очередь) + History (JSONL-история, персистентная при старте) +
+SessionStats (информер) + BypassState (soft/full) + /api/term (SSE
+VT-потока для xterm.js) + /api/boot (same-origin токен) +
+CORSMiddleware (GET для chat.z.ai).
 
 Порядок определений ВАЖЕН: require_token ДО первых эндпоинтов
 (декораторы вычисляются при импорте); mount('/') — ПОСЛЕДНИЙ
@@ -60,11 +86,11 @@ EAP=Stop, nonce-маркер), marker.py (guess_prompt NEEDS_INPUT,
 clean_output: префикс-проход эха), init.ps1 (UTF-8, пейджеры off,
 PSReadLine OFF, BRIDGE-промпт).
 
-router/: targets (hosts.yaml, @alias/@all/@all:tag, quote-rewrite
-ssh + BatchMode/-T/keepalive опции), validate (структурная),
-policy (default-deny, тир-паттерны, scope x tier матрицы,
-tag_overlays prod, CircuitBreaker 10 подряд/60 час),
-secrets (resolve в момент исполнения, mask на выходах), pipeline.
+router/: targets (hosts.yaml, @alias/@all/@all:tag, lookup,
+quote-rewrite ssh + BatchMode/-T/keepalive опции), validate
+(структурная + decorative-гард), policy (default-deny, тир-паттерны,
+scope x tier матрицы, tag_overlays prod, SessionStats), secrets
+(resolve в момент исполнения, mask на выходах), pipeline.
 
 state/: runner (watcher: маркер/тишина/NEEDS_INPUT/таймауты),
 store (карточки cmd/file/all, пин 4 цифры, add_back не терять),
@@ -78,7 +104,7 @@ fillInput. Пуш не нужен — ответ синхронный.
 
 4.2 Мутация из чата: plan → confirm_id → карточка (meta.adapter =
 адаптер-отправитель) → reply с пином → оператор: панель, пин →
-_execute → publish(exec_done, adapter=...) → SSE → content →
+_execute → publish(exec_done, adapter=...) → SW-поллер → content →
 fillInput «✓ исполнено». Изоляция: событие видит только чат-владелец.
 
 4.3 Панельные карточки: meta.adapter = _last_active_adapter()
@@ -95,8 +121,16 @@ Content при duplicate — retry с пересолом hash (до 3 раз).
 Интерактивные сессии (ssh-логин, установщики, nested-утилиты) —
 ручной режим, мост только транспорт.
 
-4.7 Аварийный контур: STOP → interrupt + clear + paused + publish
-(killed) → 429 на всё новое → resume.
+4.7 Аварийный контур: STOP → interrupt + clear + paused +
+bypass.off + publish (killed) → 429 на всё новое → resume.
+
+4.8 BYPASS-режимы:
+  SOFT: все тир-барьеры сняты, кроме destructive и prod-целей
+        (пин остаётся); отчёты ждут Enter оператора.
+  FULL: полная автономия — отчёты автоматически отправляются в ленту
+        через 20 сек (synthetic keydown / send-клик по адаптеру).
+  Включение: панель ⚡ BYPASS → модалка (уровень, prod-галка).
+  Выключение: клик по мигающему бейджу / кнопка в модалке / STOP.
 
 ## 5. Инварианты безопасности
 
@@ -116,14 +150,32 @@ Content при duplicate — retry с пересолом hash (до 3 раз).
    GET (CORS allowlist), POST через SW;
 10. ufw enable — только после allow ssh; снапшоты перед мутациями;
 11. события EventBus: курсор клиента может отстать от нового сервера
-    — сверка events_len (health) и stream_len (state), ресинхрон.
+    — сверка events_len (health) и stream_len (state), ресинхрон;
+12. @-цели и @-команды в тексте LLM-сообщений ЗАПРЕЩЕНЫ вне код-
+    блоков (ложные команды из пояснений — трёхуровневая защита:
+    content-гард + decorative-валидатор + контракт-правило);
+13. /api/boot — same-origin only (chat.z.ai не вычитывает токен);
+14. автономные циклы (FULL) — БЕЗ alert/confirm/prompt (блокируют
+    вкладку и ломают автоматизм); уведомления — console.log/fillInput;
+15. оператор — единственный арбитр остановки (SessionStats —
+    информер, не ограничитель; STOP/пины — единственные барьеры).
 
 ## 6. База знаний окружения (эмпирика)
 
 Z.ai: рендер CodeMirror (cm-*), code-элементы непостоянны; фенсы
 выедаются из innerText; Thought Process внутри .chat-assistant.
 ChatGPT: стабильные data-testid; contenteditable игнорирует часть
-execCommand-путей — тестируется фактически.
+execCommand-путей — тестируется фактически; синтетический keydown
+игнорируется isTrusted-фильтром, но send-клик и insertParagraph —
+работают.
+Qwen: блочный код = Monaco Editor (view-line), НЕ code-элемент;
+Monaco рендерит пробелы как U+00A0 (NBSP) — нормализация обязательна;
+inline-код = .qwen-markdown-codespan (не .codespan!).
+Gemini: блочный код = кастомный code-block (innerText целиком);
+композер = Quill (ql-editor) внутри rich-textarea; кнопка send в
+cdk-overlay-container (вне DOM) — querySelector не находит; синтети-
+ческий keydown на ql-editor — работает; черновики/перегенерация —
+дедуп-скачки (учитывать в стабильности).
 Chrome: offscreen API в окружении не работает → push в content;
 MV3 storage теряется при потере permissions — сверять manifest;
 осиротевшие content-инжекты после перезагрузки расширения —
@@ -139,6 +191,9 @@ CORS/SSE: из content-мира чтение стримов кросс-origin н
 pytest: basetemp вне Temp, no:cacheprovider; чтение больших файлов
 через мост — хвостовыми окнами по 30 с маркерами (===R*===) или
 поднятый tail_lines.
+LLM-сообщения: @-цели и @-команды в тексте вне код-блоков — ложные
+команды (4-й инцидент серии); трёхуровневая защита: content-гард +
+decorative-валидатор + контракт-правило.
 
 ## 7. Инфраструктура (карты машин)
 
@@ -166,13 +221,21 @@ pytest: basetemp вне Temp, no:cacheprovider; чтение больших фа
 - Zapret v72 (remittor): установлен, работает;
 - SMB4: /mnt/sdb1 468 ГБ (208 занято) — данные, не трогать;
 - dropbear :22, root+ssh-rsa; логи чисты (шум: VLESS-таймауты
-  единичные, dropbear-ресеты от моста).
+  единичные, dropbear-ресеты от моста);
+- КАНДИДАТ НА ХАБ (hub-and-spoke): x86/64 J1900, 1.9 ГБ RAM,
+  7.3G root + 468G data — ресурсы для хаба есть; альтернатива —
+  Proxmox-виртуализация (отложено: миграция роутера = простой сети).
 
 ### dev_1 (AX3000T, OpenWrt 25.12)
 - ssh-стенд моста: обкатаны установщики, NEEDS_INPUT, @file-деплой;
 - установлено: tailscale (не авторизован), podkop-каркас (не активен),
   места на overlay 43M (тесно);
 - в боевых ролях не используется.
+
+### max_srv (Ubuntu Server, тестовая цель)
+- подключена, не ревизирована детально; PATH-ограничение в
+  неинтерактивных ssh-сессиях (uname not found) — полные пути или
+  фикс /etc/environment.
 
 ## 8. RouterOS (MikroTik) — управление через Web/REST
 
@@ -218,26 +281,51 @@ ID записей — .id из GET-ответа (PATCH/DELETE по нему).
 ## 9. Дорожная карта
 
 Выполнено:
-  Этапы 1-5.5: ConPTY-ядро; роутер политик; панель; адаптеры zai+gpt;
-  push (SW-поллинг); History; self-edit; ревизии vps_1/tonk/dev_1;
-  contract v1.2.
+  Этапы 1-5.5: ConPTY-ядро; роутер политик; панель; адаптеры
+  zai+gpt+qwen; push (SW-поллер с раздачей); History (персистентная);
+  self-edit; ревизии vps_1/tonk/dev_1; contract v1.4;
+  B-спринт: bypass soft/full, FULL-автономия (авто-Enter), лимитатор;
+  Надёжность: watchdog (планировщик 5 мин + при входе), PID-файл,
+  popup-статус сервера;
+  Адаптеры: Qwen (Monaco+NBSP), Gemini (code-block+Quill) — четыре
+  канала;
+  Рефактор: CircuitBreaker → SessionStats информер.
 
 Дальше (спринты):
-  Надёжность: watchdog авторестарта моста; дедуп-тройня (проверка);
-  калибровка policy (wget/grep); adapter в all_done.
-  Дистрибуция: расширение без dev mode (Web Store unlisted или
-  CRX+реестр через localhost-сервер).
-  Расширение: адаптеры Gemini/Qwen; ssh-@file; WinRM-цель;
-  gsudo/system-tier; @all из чата.
+  Документация: architecture v2.1 (этот файл) + contract v1.4 финал.
+  Надёжность: дистрибуция расширения (Web Store unlisted или
+  CRX+реестр через localhost-сервер); дедуп-тройня (проверка);
+  калибровка policy; adapter в all_done.
+  Расширение: ssh-@file; WinRM-цель; gsudo/system-tier; @all из чата;
+  адаптеры DeepSeek/другие.
   Глубина: ledger снапшотов с rollback; интеграционные тесты.
+  Хаб-архитектура (hub-and-spoke): хаб на tonk, агенты на компах
+  оператора (ConPTY-реле через WebSocket) — после стабилизации.
 
 ## 10. Режим работы с LLM
-  
-TODO: Спринт «GB — Git как источник истины для self-edit»:
-  GB1. Репозиторий + remote (уже есть)
-  GB2. Правило: ЛЮБАЯ правка файла начинается с git show/log (чтение факта)
-  GB3. Правка: канон строится ПО ФАКТУ, не по памяти
-  GB4. После правки: git diff → верификация → коммит
-  GB5. push в облако после каждого коммита
-  Результат: «память LLM» больше не источник истины —
-             git всегда актуальнее контекста переписки  
+
+Источник истины для LLM — НЕ память контекста, а git и файлы на
+диске. Протокол «ЧИТАЮ → СВЕРЯЮ → МЕНЯЮ → ВЕРИФИЦИРУЮ»:
+  1. Перед правкой файла — прочитать фактическое состояние
+     (через мост: Get-Content / Select-String / git show);
+  2. Сверить с представлением; если разошлось — СТРОПУЮ свой канон,
+     строю по факту;
+  3. Правка — @file-каналом (буфер → панель → пин);
+  4. Верификация — line count + якоря + ast/node --check;
+  5. Только после зелёной петли — следующий шаг.
+
+Чек-лист выдачи канона (обязательный):
+  1. Импорты/зависимости — все упомянутые имена объявлены;
+  2. Функции — вызовы и определения в одном пакете;
+  3. Поля классов — Select-String после вычистки;
+  4. Хвост файла — старт-блок на месте;
+  5. Id HTML ↔ JS — соответствие;
+  6. Непересечение пунктов пакета (инверсный тест);
+  7. Якоря для контроля применения — в конце канона.
+
+Правила формата LLM-сообщений:
+  - @-цели и @-команды — ТОЛЬКО в код-блоках (текст-упоминания —
+    ложные команды, 4-й инцидент серии);
+  - ОДИН блок на сообщение (два блока = второй игнорируется);
+  - Декоративные символы (стрелки/эмодзи) в блоках — запрещены
+    (content-гард отсекает).

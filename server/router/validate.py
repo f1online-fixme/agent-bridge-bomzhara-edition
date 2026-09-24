@@ -8,6 +8,21 @@ MAX_LEN = 4000
 
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _DECORATIVE_RE = re.compile(r"[→←✓✗⚠]")
+
+def _has_decorative_tail(command: str) -> bool:
+    """Стрелки/эмодзи = пояснение ТОЛЬКО если они вне кавычек И
+    вне позиции 'паттерна поиска' (стрелка внутри кавычек Select-String/grep
+    — легитимные данные). Практичный критерий: если команда содержит
+    Select-String/grep/findstr с паттерном — стрелки в паттерне = данные."""
+    if not _DECORATIVE_RE.search(command):
+        return False
+    # если команда — поиск/фильтр (Select-String, grep, Where-Object) —
+    # стрелки в паттерне = данные, не декор
+    if re.search(r"\b(Select-String|grep|Where-Object|findstr|sls)\b", command, re.I):
+        return False
+    # стрелки после @цели без кавычек-контекста = декор
+    return True
+
 _FOREVER: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(tail|journalctl|docker\s+logs|kubectl\s+logs)\b[^|;&]*\s(?:-f|--follow)\b"), "infinite -f"),
     (re.compile(r"^\s*watch\s"), "watch"),
@@ -18,7 +33,6 @@ _FOREVER: list[tuple[re.Pattern, str]] = [
 class Issue:
     code: str
     message: str
-
 
 def _segments(cmd: str) -> list[str]:
     """Грубое разбиение по ; и | вне кавычек (для поиска bare exit)."""
@@ -39,7 +53,6 @@ def _segments(cmd: str) -> list[str]:
     parts.append("".join(buf))
     return parts
 
-
 def has_unquoted_redirect(cmd: str) -> bool:
     """'>' вне кавычек = запись. 2>/&> (stderr) не считаем."""
     q = None
@@ -54,7 +67,6 @@ def has_unquoted_redirect(cmd: str) -> bool:
             return True
     return False
 
-
 def validate(command: str) -> list[Issue]:
     issues: list[Issue] = []
     if "\n" in command.strip():
@@ -63,7 +75,7 @@ def validate(command: str) -> list[Issue]:
         issues.append(Issue("too_long", f"> {MAX_LEN} символов"))
     if _CTRL_RE.search(command):
         issues.append(Issue("control_chars", "control-символы запрещены"))
-    if _DECORATIVE_RE.search(command):
+    if _has_decorative_tail(command):
         issues.append(Issue("decorative",
                             "команда содержит пояснительные символы (стрелки/эмодзи) — "
                             "вероятно, это текст из чата, а не команда"))

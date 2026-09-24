@@ -616,14 +616,11 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
         if not typed or not hmac.compare_digest(typed, ap.code):
             app.state.approvals.add_back(ap)   # вернуть — пин неверный, карточку не теряем
             raise HTTPException(403, f"введите пин карточки ({ap.code})")
-
     # --- файловая доставка ---
     if ap.kind == "file":
-        try:
-            resolved = app.state.vault.resolve(ap.content or "")
-        except SecretError as e:
-            app.state.journal.append({"event": "file_failed", "approval_id": ap.id, "error": str(e)})
-            raise HTTPException(422, f"секреты: {e}")
+        # файл = данные: НЕ резолвим секреты в контенте (защита от
+        # случайных {{...}} в документах/коде), пишем как есть
+        resolved = ap.content or ""
         dest = Path(ap.meta["path"])
         backup = None
         if ap.meta.get("existed"):
