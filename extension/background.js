@@ -37,8 +37,23 @@ async function swPollOnce() {
     const d = await r.json().catch(() => null);
     if (d && d.events && d.events.length) {
       swLastEventId = d.events[d.events.length - 1].id;
+      // настройки адаптеров (какие включены)
+      const { ad_zai, ad_gpt, ad_qwen, ad_gemini } = await chrome.storage.local.get(
+        ["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini"]);
+      const adapterEnabled = {
+        zai: ad_zai !== false, gpt: ad_gpt !== false,
+        qwen: ad_qwen !== false, gemini: ad_gemini !== false,
+      };
+      const tabs = await chrome.tabs.query({ url: [
+        "https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*",
+        "https://gemini.google.com/*"
+      ]});
       for (const t of tabs) {
-        // каждой вкладке — только её НЕПОЛУЧЕННЫЕ события
+        // адаптер вкладки — по URL
+        const host = (t.url || "").match(/^https:\/\/([^/]+)/)?.[1]?.replace(/^www\./, "") || "";
+        const aname = { "chat.z.ai": "zai", "chatgpt.com": "gpt",
+                        "chat.qwen.ai": "qwen", "gemini.google.com": "gemini" }[host];
+        if (!aname || !adapterEnabled[aname]) continue;   // выключенный адаптер — skip
         const cur = tabCursors[t.id] ?? 0;
         const pending = d.events.filter(e => e.id > cur);
         if (pending.length) {
