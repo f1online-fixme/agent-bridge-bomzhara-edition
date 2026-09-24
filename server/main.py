@@ -99,7 +99,7 @@ async def lifespan(app: FastAPI):
     policy = PolicyEngine(policies)
     registry = TargetRegistry(ROOT / "config" / "hosts.yaml")
     app.state.pipeline = Pipeline(registry, policy, vault)
-    app.state.stats = SessionStats()    
+    app.state.stats = SessionStats()
     app.state.registry = registry
     app.state.vault = vault
     app.state.approvals = ApprovalStore(mask_fn=vault.mask)
@@ -114,9 +114,22 @@ async def lifespan(app: FastAPI):
 
     token = cfg["auth"]["token"] or secrets.token_hex(16)
     cfg["auth"]["token"] = token
+
+    # PID-файл для watchdog
+    pid_path = Path(cfg["paths"]["log_dir"]) / "bridge.pid"
+    pid_path.parent.mkdir(parents=True, exist_ok=True)
+    pid_path.write_text(str(os.getpid()))
+    print(f"[bridge] PID: {os.getpid()} → {pid_path}")
+
     print(f"[bridge] готов: http://{cfg['server']['host']}:{cfg['server']['port']}")
     yield
     session.close()
+
+    # cleanup PID-файла при штатном закрытии
+    pid_path = Path(cfg["paths"]["log_dir"]) / "bridge.pid"
+    if pid_path.exists():
+        pid_path.unlink()
+        print("[bridge] PID-файл удалён")
 
 
 app = FastAPI(title="agent-bridge", version="0.4.0", lifespan=lifespan)

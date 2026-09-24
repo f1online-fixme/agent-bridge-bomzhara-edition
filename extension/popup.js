@@ -1,4 +1,5 @@
 const st = document.getElementById("st");
+const srvStatus = document.getElementById("srv-status");
 
 async function readToken() {
   try {
@@ -8,6 +9,27 @@ async function readToken() {
   return "dev-token-1";
 }
 
+async function checkServer() {
+  try {
+    const r = await fetch("http://127.0.0.1:8765/api/health", {
+      headers: { "X-Bridge-Token": "dev-token-1" },
+      signal: AbortSignal.timeout(3000),   // таймаут 3 сек
+    });
+    if (!r.ok) { srvStatus.textContent = "ошибка (" + r.status + ")"; srvStatus.style.color = "#c33"; return; }
+    const d = await r.json();
+    if (d.ready && d.shell_alive) {
+      srvStatus.textContent = "✓ работает";
+      srvStatus.style.color = "#2a7";
+    } else {
+      srvStatus.textContent = "запускается…";
+      srvStatus.style.color = "#a80";
+    }
+  } catch (e) {
+    srvStatus.textContent = "✗ не отвечает";
+    srvStatus.style.color = "#c33";
+  }
+}
+
 async function loadAll() {
   const s = await chrome.storage.local.get(["bridge_token", "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini"]);
   document.getElementById("t").value = s.bridge_token || "";
@@ -15,6 +37,7 @@ async function loadAll() {
   document.getElementById("ad-gpt").checked = s.ad_gpt !== false;
   document.getElementById("ad-qwen").checked = s.ad_qwen !== false;
   document.getElementById("ad-gemini").checked = s.ad_gemini !== false;
+  checkServer();   // проверка статуса при каждом открытии popup
 }
 
 document.getElementById("s").onclick = async () => {
@@ -23,6 +46,7 @@ document.getElementById("s").onclick = async () => {
   await chrome.storage.local.set({ bridge_token: v });
   st.textContent = "OK";
   setTimeout(() => { st.textContent = ""; }, 2000);
+  checkServer();   // обновить статус после сохранения токена
 };
 
 ["ad-zai", "ad-gpt", "ad-qwen", "ad-gemini"].forEach((id) => {

@@ -30,7 +30,7 @@ main {
 .card { background: var(--card); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; flex: none; }
 /* карточка Истории — занимает всё оставшееся место колонки */
 .card.hist-flex { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#history { flex: 1; min-height: 0; overflow-y: auto; max-height: none; border: 1px solid #26262b; border-radius: 6px; padding: 4px 6px; }
+#history { flex: 1; min-height: 0; overflow-y: auto; max-height: none; border: 1px solid #26262b; border-radius: 6px; padding: 4px 6px; margin-top: 10px; }
 /* карточка Выполнение: фикс-высота контента, textarea авторастущая но ограничена */
 .card:first-child textarea#command-input { max-height: 120px; }
 /* История-карточка: заголовок и поиск — фикс, #history — тянется */
