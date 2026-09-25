@@ -207,13 +207,13 @@ function initBridge() {
     const normalize = (s) => (s || "").replace(/\u00A0/g, " ").trim();
     for (const b of ADAPTER.blocks(msgEl)) {
       const body = normalize(b);
-      if (body.startsWith("@file ")) continue;
-      if (/^@[a-z0-9_]+\s/i.test(body) && !body.includes("\n")) {
-        if (/^@[a-z0-9_]+\(/i.test(body)) continue;
-        if (/[→←✓✗⚠]/.test(body)) continue;
-        if (/;\s*$/.test(body)) continue;
-        out.push({ kind: "cmd", body });
-      }
+      if (body.startsWith("@file ")) continue;            // file-канал: только панель
+      if (/^@/i.test(body)) continue;                     // строки с @ — контекст/цели, не команды
+      if (/^@[a-z0-9_]+\(/i.test(body)) continue;         // декоратор
+      if (/[→←✓✗⚠]/.test(body)) continue;
+      if (/;\s*$/.test(body)) continue;
+      if (body.length > 2000) continue;
+      out.push({ kind: "cmd", body });
     }
     if (!out.length) {
       for (const ln0 of (msgEl.innerText || "").split("\n")) {

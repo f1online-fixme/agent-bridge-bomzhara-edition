@@ -105,10 +105,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         const endpoint = msg.type === "extFile" ? "/ext/file" : (msg.exec ? "/ext/exec" : "/ext/command");
+        // подстановка цели из настроек (оператор выбрал в popup)
+        const { target_device } = await chrome.storage.local.get("target_device");
+        let raw = msg.payload.raw || "";
+        // если LLM уже прислала @цель — не трогаем (совместимость);
+        // иначе добавляем цель из настроек
+        if (!/^@[a-z0-9_]+\s/i.test(raw) && target_device) {
+          raw = "@" + target_device + " " + raw;
+        }
+        const payload = { ...msg.payload, raw };		
         const r = await fetch(BRIDGE + endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Bridge-Token": bridge_token },
-          body: JSON.stringify(msg.payload),
+          body: JSON.stringify(payload),
         });
         const data = await r.json().catch(() => ({}));
         sendResponse({ ok: r.ok, status: r.status, ...data });

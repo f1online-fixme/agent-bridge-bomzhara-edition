@@ -10,9 +10,10 @@ async function readToken() {
 }
 
 async function checkServer() {
+  const token = await readToken();
   try {
     const r = await fetch("http://127.0.0.1:8765/api/health", {
-      headers: { "X-Bridge-Token": "dev-token-1" },
+      headers: { "X-Bridge-Token": token },
       signal: AbortSignal.timeout(3000),   // таймаут 3 сек
     });
     if (!r.ok) { srvStatus.textContent = "ошибка (" + r.status + ")"; srvStatus.style.color = "#c33"; return; }
@@ -31,8 +32,10 @@ async function checkServer() {
 }
 
 async function loadAll() {
-  const s = await chrome.storage.local.get(["bridge_token", "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini"]);
+  const s = await chrome.storage.local.get(
+    ["bridge_token", "target_device", "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini"]);
   document.getElementById("t").value = s.bridge_token || "";
+  document.getElementById("device").value = s.target_device || "";
   document.getElementById("ad-zai").checked = s.ad_zai !== false;
   document.getElementById("ad-gpt").checked = s.ad_gpt !== false;
   document.getElementById("ad-qwen").checked = s.ad_qwen !== false;
@@ -40,21 +43,22 @@ async function loadAll() {
   checkServer();   // проверка статуса при каждом открытии popup
 }
 
+// единая точка сохранения: токен + устройство + адаптеры — одним кликом
 document.getElementById("s").onclick = async () => {
   const v = document.getElementById("t").value.trim();
   if (!v) { st.textContent = "empty"; return; }
-  await chrome.storage.local.set({ bridge_token: v });
+  const device = document.getElementById("device").value.trim();
+  await chrome.storage.local.set({
+    bridge_token: v,
+    target_device: device,
+    ad_zai: document.getElementById("ad-zai").checked,
+    ad_gpt: document.getElementById("ad-gpt").checked,
+    ad_qwen: document.getElementById("ad-qwen").checked,
+    ad_gemini: document.getElementById("ad-gemini").checked,
+  });
   st.textContent = "OK";
   setTimeout(() => { st.textContent = ""; }, 2000);
-  checkServer();   // обновить статус после сохранения токена
+  checkServer();   // обновить статус после сохранения
 };
-
-["ad-zai", "ad-gpt", "ad-qwen", "ad-gemini"].forEach((id) => {
-  document.getElementById(id).onchange = async (e) => {
-    const key = { "ad-zai": "ad_zai", "ad-gpt": "ad_gpt",
-                  "ad-qwen": "ad_qwen", "ad-gemini": "ad_gemini" }[id];
-    await chrome.storage.local.set({ [key]: e.target.checked });
-  };
-});
 
 loadAll();
