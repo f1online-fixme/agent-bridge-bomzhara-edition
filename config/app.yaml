@@ -17,6 +17,8 @@ terminal:
 
 output:
   tail_lines: 400
+  chat_max_chars: 3000
+  chat_head_chars: 1400
 
 paths:
   log_dir: logs

@@ -47,4 +47,12 @@ def test_single_quotes_escaped():
     
 def test_eap_stop_present():
     w = build_wrapped("Get-Date", "0123456789abcdef")
-    assert "ErrorActionPreference = 'Stop'" in w    
+    assert "ErrorActionPreference = 'Stop'" in w
+
+
+def test_marker_glued_to_prior_output_detected():
+    """winrs.exe и подобные пишут последнюю строку без завершающего \\n —
+    маркер приклеивается к чужому тексту, а не начинает свою строку."""
+    n = "0123456789abcdef"
+    text = f"some tool output with no trailing newline__RDY_{n}_1__\nBRIDGE> "
+    assert find_marker(text, n) == 1

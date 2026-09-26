@@ -19,7 +19,7 @@ DEFAULTS: dict = {
         "quiet_timeout": 3.0,
         "hard_timeout": 900,
     },
-    "output": {"tail_lines": 40},
+    "output": {"tail_lines": 40, "chat_max_chars": 1500, "chat_head_chars": 700},    
     "paths": {"log_dir": "logs"},
 }
 

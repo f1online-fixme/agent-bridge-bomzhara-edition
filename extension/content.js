@@ -340,10 +340,9 @@ function initBridge() {
     }
 
     if (ev.kind === "exec_done") {
-      const cleanCmd = (ev.raw || "").replace(/^@[a-z0-9_]+\s+/i, "");
-      const tail = (ev.output_tail || "(нет вывода)").trim();
-      const short = tail.length > 900 ? tail.slice(-700) + "\n…\n" : tail;
-      const report = `[bridge] ✓ @${ev.target} ❯ ${cleanCmd}\nexit ${ev.exit_code}\n─\n${short}`;
+      const report = ev.reply_text ||
+        `[bridge] ✓ @${ev.target} ❯ ${(ev.raw || "").replace(/^@[a-z0-9_]+\s+/i, "")}\n` +
+        `exit ${ev.exit_code}\n─\n${(ev.output_tail || "(нет вывода)").trim()}`;
       const inserted = fillInput(ADAPTER.input(), report);
       console.log("[bridge-ext] exec_done обработан: inserted =", inserted, "| BYPASS_FULL =", window.__BYPASS_FULL__);	  
 
@@ -355,9 +354,11 @@ function initBridge() {
         else console.warn("[bridge-ext] авто-отправка не удалась — отправь Enter вручную");
       }, 20000);
     }
-
     } else if (ev.kind === "all_done") {
-      const rows = (ev.results || []).map(r => `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`).join("\n");
+      const rows = (ev.results || []).map(r => {
+        const head = `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`;
+        return r.tail ? `${head}\n─\n${r.tail}` : head;
+      }).join("\n\n");
       fillInput(ADAPTER.input(), `[bridge] ✓ @all завершено:\n${rows}`);
     } else if (ev.kind === "file_done") {
       fillInput(ADAPTER.input(), `[bridge] ✓ файл записан: ${ev.path} (${ev.bytes} B${ev.backup ? ", бэкап " + ev.backup : ""})`);

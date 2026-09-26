@@ -26,7 +26,7 @@ from server.config import load_config, load_yaml
 from server.router.pipeline import Pipeline
 from server.router.policy import PolicyEngine, SessionStats
 from server.router.secrets import SecretError, SecretVault
-from server.router.targets import TargetRegistry
+from server.router.targets import TargetRegistry, parse_raw
 from server.state.journal import Journal
 from server.state.runner import TERMINAL_STATES, ExecRunner
 from server.state.store import ApprovalStore
@@ -401,6 +401,29 @@ def rec_view(r, vault: SecretVault) -> dict:
         "created": r.created, "finished": r.finished,
     }
 
+    
+def _chat_tail(output_tail: str) -> str:
+    """Единая обрезка вывода для показа в composer чата — голова+хвост с
+    индикацией объёма пропущенного. Общая для одиночного exec (auto/bypass,
+    approve) и для КАЖДОЙ цели в @all — раньше у @all была отдельная грубая
+    обрезка tail[:400] без хвоста вообще, и результат к тому же не
+    отображался в чате."""
+    out_cfg = app.state.cfg["output"]
+    max_chars = out_cfg.get("chat_max_chars", 1500)
+    head_chars = out_cfg.get("chat_head_chars", 700)
+    tail = (output_tail or "(нет вывода)").strip()
+    if len(tail) > max_chars:
+        omitted = len(tail) - 2 * head_chars
+        tail = f"{tail[:head_chars]}\n… [пропущено {omitted} симв.] …\n{tail[-head_chars:]}"
+    return tail
+
+
+def _format_chat_reply(target: str, command: str, exit_code, output_tail: str, ok: bool = True) -> str:
+    """Единое форматирование ответа в composer чата — auto/bypass-исполнение
+    и exec_done после одобрения карточки."""
+    mark = "✓" if ok else "✗"
+    return f"[bridge] {mark} @{target} ❯ {command}\nexit {exit_code}\n─\n{_chat_tail(output_tail)}"
+
 
 def _raw_of(req: ExecRequest) -> str:
     raw = req.raw.strip()
@@ -589,12 +612,12 @@ class AllQueue:
                                           "approved": approved})
                 rec = await _wait_terminal(runner, exec_id, wait_seconds)
                 view = rec_view(rec, vault)
-                tail = (view["output_tail"] or "")
                 app.state.stats.record(plan.raw, view["exit_code"])
                 app.state.history.add({"raw": plan.raw, "target": item.target_name,
-                                       "state": view["state"], "exit_code": view["exit_code"]})                
+                                       "state": view["state"], "exit_code": view["exit_code"]})
                 results.append({"target": item.target_name, "state": view["state"],
-                                "exit_code": view["exit_code"], "tail": tail[:400]})
+                                "exit_code": view["exit_code"],
+                                "tail": _chat_tail(view["output_tail"])})
             app.state.bus.publish("all_done", results=results)
             return results
 
@@ -660,11 +683,14 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
     app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
                               "raw": ap.raw, "edited": ap.edited})
     res = await _execute(app, ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
+    _, clean_cmd = parse_raw(ap.raw)
+    reply_text = _format_chat_reply(ap.item.target_name, clean_cmd,
+                                    res["exit_code"], res["output_tail"])
     app.state.bus.publish("exec_done", source="approve",
                           adapter=ap.meta.get("adapter"), exec_id=res["id"],
                           raw=ap.raw, target=ap.item.target_name,
                           state=res["state"], exit_code=res["exit_code"],
-                          output_tail=res["output_tail"])
+                          output_tail=res["output_tail"], reply_text=reply_text)
     return res
 
 
@@ -970,11 +996,8 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         app.state.stats.record(raw, view["exit_code"])
         app.state.history.add({"raw": raw, "target": item.target_name,
                                "state": view["state"], "exit_code": view["exit_code"]})
-        tail = (view["output_tail"] or "(нет вывода)").strip()
-        if len(tail) > 1500:
-            tail = tail[:700] + "\n…\n" + tail[-700:]
-        reply = (f"[bridge] @{item.target_name} ❯ {plan.command}\n"
-                 f"exit {view['exit_code']}\n─\n{tail}")
+        reply = _format_chat_reply(item.target_name, plan.command,
+                                    view["exit_code"], view["output_tail"])
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 
     # без bypass и не-auto → карточка (адресуется адаптеру-отправителю)

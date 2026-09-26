@@ -18,6 +18,33 @@ from server.router.targets import Target
 
 _RANK = {"auto": 0, "confirm": 1, "confirm_id": 2}
 
+# ранжирование tier'ов ДЛЯ составной команды: при разбиении по сегментам
+# берём самый строгий tier среди всех сегментов. read_only — единственный
+# tier, допускающий action=auto, поэтому он должен быть самым слабым.
+_TIER_RANK = {"read_only": 0, "reversible": 1, "system": 2, "destructive": 3}
+
+def _split_segments(command: str) -> list[str]:
+    """Грубое разбиение по ; и | вне кавычек (зеркало _segments() из
+    validate.py). Нужно, чтобы tier определялся по КАЖДОЙ части составной
+    команды — иначе 'cat x; Remove-Item -Force y' классифицировался бы
+    read_only только по первому токену всей строки целиком."""
+    parts, buf, q = [], [], None
+    for ch in command:
+        if q:
+            if ch == q:
+                q = None
+            buf.append(ch)
+        elif ch in "'\"":
+            q = ch
+            buf.append(ch)
+        elif ch in ";|":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
 DEFAULT_MATRIX = {
     "vps": {"read_only": "auto", "reversible": "confirm", "destructive": "confirm_id", "system": "confirm_id"},
     "windows-local": {"read_only": "auto", "reversible": "confirm_id", "destructive": "confirm_id", "system": "confirm_id"},
@@ -83,15 +110,28 @@ class PolicyEngine:
         self.overlays = {**DEFAULT_TAG_OVERLAYS, **(cfg.get("tag_overlays") or {})}
         self.target_over = cfg.get("targets") or {}
 
+    def _classify_segment(self, segment: str) -> tuple[str, str]:
+        """Tier ОДНОГО сегмента (уже без ; и | вне кавычек внутри него же)."""
+        if any(rx.search(segment) for rx in self.rx_destructive):
+            return "destructive", "pattern:destructive"
+        if any(rx.search(segment) for rx in self.rx_system):
+            return "system", "pattern:system"
+        if any(rx.search(segment) for rx in self.rx_read_only):
+            return "read_only", "pattern:read_only"
+        return "reversible", "fallback:default-deny"
+
     def classify(self, target: Target, command: str) -> Decision:
-        if any(rx.search(command) for rx in self.rx_destructive):
-            tier, rule = "destructive", "pattern:destructive"
-        elif any(rx.search(command) for rx in self.rx_system):
-            tier, rule = "system", "pattern:system"
-        elif any(rx.search(command) for rx in self.rx_read_only):
-            tier, rule = "read_only", "pattern:read_only"
+        segments = [s.strip() for s in _split_segments(command) if s.strip()]
+        if not segments:
+            tier, rule = "reversible", "fallback:empty"
         else:
-            tier, rule = "reversible", "fallback:default-deny"
+            tier, rule = self._classify_segment(segments[0])
+            for seg in segments[1:]:
+                seg_tier, seg_rule = self._classify_segment(seg)
+                if _TIER_RANK[seg_tier] > _TIER_RANK[tier]:
+                    tier, rule = seg_tier, seg_rule
+            if len(segments) > 1:
+                rule += ":composite"
 
         action = (self.target_over.get(target.name, {}).get(tier)
                   or self.matrix.get(target.scope, {}).get(tier)

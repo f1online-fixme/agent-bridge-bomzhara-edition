@@ -29,7 +29,7 @@ import secrets
 
 NONCE_LEN = 16
 
-MARKER_RE = r"^__RDY_([0-9a-f]{16})_(\d+)__$"
+MARKER_RE = r"__RDY_([0-9a-f]{16})_(\d+)__(?=\r?\n|$)"
 MARKER_ANY_RE = r"__RDY_[0-9a-f]{16}_\d+__"
 
 
@@ -47,7 +47,7 @@ def find_marker(text: str, nonce: str) -> int | None:
             return int(m.group(2))
     return None
 
-
+    
 def mask_markers(text: str) -> str:
     """Смыть маркеры в тексте, уходящем наружу (чат/журнал)."""
     import re

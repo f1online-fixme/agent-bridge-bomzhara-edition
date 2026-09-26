@@ -128,3 +128,15 @@ def test_secrets_resolve_and_mask(tmp_path):
 def test_secret_bad_value_rejected(tmp_path):
     with pytest.raises(SecretError):
         SecretVault(_write(tmp_path, "s.yaml", 'secrets:\n  bad: "a;$(rm -rf)"'))
+
+
+def test_composite_command_takes_strictest_tier(tmp_path):
+    """';'-цепочка не должна классифицироваться по первому безопасному
+    сегменту — Remove-Item -Force не входит ни в destructive (там жёстко
+    требуется -Recurse), ни в system, поэтому раньше вся команда получала
+    tier=read_only только из-за 'cat' в начале строки."""
+    p = make_pipeline(tmp_path)
+    item = p.plan("@local cat x; Remove-Item -Force y").items[0]
+    assert item.tier == "reversible"
+    assert item.action == "confirm_id"   # windows-local: reversible -> confirm_id
+    assert "composite" in item.rule
