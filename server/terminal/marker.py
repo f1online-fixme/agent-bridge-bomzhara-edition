@@ -41,6 +41,19 @@ def guess_prompt(tail: str) -> InputGuess | None:
     return None
 
 
+def _collapse_cr(text: str) -> str:
+    """Схлопывает \\r-перезаписи одной видимой строки (прогресс-бары
+    Write-Progress, apt/curl/wget и подобное) до финального состояния —
+    так же, как это делает настоящий терминал, просто перерисовывая
+    курсор на месте вместо печати новой строки. Нужно и для вложенных
+    процессов (gsudo, ssh-цели), где подавить прогресс на источнике
+    мы не можем."""
+    return "\n".join(
+        (ln.rsplit("\r", 1)[-1] if "\r" in ln else ln)
+        for ln in text.split("\n")
+    )    
+
+
 def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str]:
     """Строки вывода без эха ввода, промптов, маркеров и обвязки обёртки.
 
@@ -58,7 +71,7 @@ def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str
         wrapper_flat = "".join(build_wrapped(command, nonce).split())
     echo_pos = 0        # сколько символов wrapper_flat уже объяснено эхом
     in_echo = True      # эхо-зона — только начало piece
-    for ln in piece.replace("\r\n", "\n").split("\n"):
+    for ln in _collapse_cr(piece.replace("\r\n", "\n")).split("\n"):    
         s = ln.strip()
         if not s:
             continue

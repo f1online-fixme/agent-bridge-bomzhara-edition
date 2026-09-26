@@ -60,10 +60,11 @@ def build_wrapped(command: str, nonce: str) -> str:
     return (
         "$LASTEXITCODE = $null; "
         "$__eap = $ErrorActionPreference; $ErrorActionPreference = 'Stop'; "
+        "$__pp = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'; "
         "$__bridge_ok = $true; "
         f"try {{ Invoke-Expression -Command '{cmd}' }} "
         "catch { $__bridge_ok = $false; Write-Output ('ERR: ' + $_.Exception.Message) }; "
-        "$ErrorActionPreference = $__eap; "
+        "$ErrorActionPreference = $__eap; $ProgressPreference = $__pp; "
         "$rc = if (-not $__bridge_ok) { 1 } "
         "elseif ($LASTEXITCODE -is [int]) { $LASTEXITCODE } "
         "elseif ($?) { 0 } else { 1 }; "

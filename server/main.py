@@ -183,39 +183,6 @@ app.state.bus = EventBus()
 app.state.adapters: dict[str, dict] = {}
 
 
-class SessionStats:
-    """Информационные счётчики сессии для оператора.
-    НИЧЕГО не останавливает: оценку пробуксовки и остановку — только оператор."""
-    def __init__(self):
-        self.total = 0
-        self.errors = 0
-        self.repeats = 0
-        self.last_command_ts = None
-        self._last_raw = ""
-
-    def record(self, raw: str, exit_code) -> None:
-        self.total += 1
-        if exit_code not in (0, None):
-            self.errors += 1
-        if raw and raw == self._last_raw:
-            self.repeats += 1
-        else:
-            self.repeats = 0
-        self._last_raw = raw
-        self.last_command_ts = time.time()
-
-    def reset(self) -> None:
-        self.total = 0
-        self.errors = 0
-        self.repeats = 0
-        self._last_raw = ""
-        self.last_command_ts = None
-
-    def view(self) -> dict:
-        return {"total": self.total, "errors": self.errors, "repeats": self.repeats,
-                "last_command_ts": self.last_command_ts}
-
-
 class StatsResetRequest(BaseModel):
     pass
 
@@ -898,8 +865,7 @@ _ext_seen: "OrderedDict[tuple, None]" = OrderedDict()   # дедуп: (msg_hash,
 
 def _ext_dedup(msg_hash: str) -> bool:
     """True = дубль (в 90-секундном окне)."""
-    import time as _t
-    key = (msg_hash, int(_t.time() // 90))
+    key = (msg_hash, int(time.time() // 90))
     if key in _ext_seen:
         return True
     _ext_seen[key] = None
@@ -1015,13 +981,11 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
 
 
 async def _wait_terminal(runner, exec_id: str, wait_seconds: int):
-    import asyncio as _aio
-    from server.state.runner import TERMINAL_STATES
-    deadline = _aio.get_event_loop().time() + wait_seconds
-    while _aio.get_event_loop().time() < deadline:
+    deadline = asyncio.get_event_loop().time() + wait_seconds
+    while asyncio.get_event_loop().time() < deadline:
         if runner.records[exec_id].state in TERMINAL_STATES:
             break
-        await _aio.sleep(0.2)
+        await asyncio.sleep(0.2)
     return runner.records[exec_id]
 
 

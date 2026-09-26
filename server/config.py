@@ -44,9 +44,7 @@ def load_config(path: Path | None = None) -> dict:
     return cfg
     
 def load_yaml(path) -> dict:
-    from pathlib import Path as _P
-    import yaml as _yaml
-    p = _P(path)
+    p = Path(path)
     if not p.exists():
         return {}
-    return _yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return yaml.safe_load(p.read_text(encoding="utf-8")) or {}

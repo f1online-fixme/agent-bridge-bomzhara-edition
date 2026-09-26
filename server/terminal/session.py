@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections import deque
 
 from winpty import PtyProcess
 
@@ -30,7 +29,6 @@ class TerminalSession:
         self.view = ScreenView(cols, rows)
         self.capture = OutputCapture()
         self.raw = OutputCapture(strip=False)   # сырой VT-поток для xterm.js (SSE)        
-        self.raw_chunks: deque = deque(maxlen=20000)  # сырой поток — этап 3+
         self.ready = threading.Event()
         self._alive = True
         self._lock = threading.Lock()
@@ -52,7 +50,6 @@ class TerminalSession:
                     time.sleep(0.01)
                     continue
                 with self._lock:
-                    self.raw_chunks.append(data)
                     self.capture.feed(data)
                     self.raw.feed(data)
                     self.view.feed(data)

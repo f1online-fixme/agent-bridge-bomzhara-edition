@@ -56,3 +56,12 @@ def test_marker_glued_to_prior_output_detected():
     n = "0123456789abcdef"
     text = f"some tool output with no trailing newline__RDY_{n}_1__\nBRIDGE> "
     assert find_marker(text, n) == 1
+    
+
+def test_progress_preference_suppressed():
+    """Test-NetConnection и подобные рисуют Write-Progress-индикатор,
+    перезаписывающий одну и ту же строку экрана через \\r — наш линейный
+    лог вывода этого не понимает и копит все кадры перерисовки как текст.
+    Подавляем прогресс на время команды, чтобы этот мусор не появлялся."""
+    w = build_wrapped("Get-Date", "0123456789abcdef")
+    assert "ProgressPreference = 'SilentlyContinue'" in w

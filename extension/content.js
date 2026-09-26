@@ -285,39 +285,7 @@ function initBridge() {
   }, 700);
 
   /* ---- PUSH ---- */
-  let lastEventId = 0;
   const seenEvents = new Set();
-
-  async function pollEvents() {
-    while (!BRIDGE_TOKEN) {
-      if (!ctxAlive()) return;
-      await new Promise((x) => setTimeout(x, 1000));
-    }
-    try {
-      if (!ctxAlive()) return;
-      const res = await new Promise((resolve) => {
-        chrome.runtime.sendMessage({ type: "pollEvents", since: lastEventId }, (x) => resolve(x));
-      });
-
-      if (res && res.events_len !== undefined && res.events_len !== null &&
-          lastEventId > res.events_len) {
-        console.log("[bridge-ext] events-курсор уехал — сброс (сервер рестартовал)");
-        lastEventId = 0;
-        seenEvents.clear();
-        return pollEvents();
-      }
-
-      if (res && res.events) {
-        for (const ev of res.events) {
-          lastEventId = Math.max(lastEventId, ev.id);
-          handleEvent(ev);
-        }
-      } else if (res && res.error) {
-        console.warn("[bridge-ext] poll err:", res.error);
-      }
-    } catch (e) { console.warn("[bridge-ext] poll err:", e.message); }
-    setTimeout(pollEvents, 1500);
-  }
 
   function handleEvent(ev) {
     console.log("[bridge-ext] handleEvent вызван:", ev.kind, "id:", ev.id, "adapter:", ev.adapter, "| мой адаптер:", ADAPTER.name);
@@ -377,8 +345,6 @@ function initBridge() {
     console.log("[bridge-ext] onMessage получил: busEvent", ev.kind, ev.id);
     handleEvent(ev);
   });
-
-  pollEvents();
 
 } // end if ADAPTER
 }
