@@ -38,6 +38,7 @@ function showToken() {
   ov.style.display = "flex";
   $("#token-input").focus();
 }
+
 function hideToken() {
   const ov = $("#token-overlay");
   ov.classList.add("hidden");
@@ -62,8 +63,9 @@ async function saveToken() {
   startStream();
   pollState();
 }
- $("#token-save").onclick = saveToken;
- $("#token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
+
+$("#token-save").onclick = saveToken;
+$("#token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
 
 // ---------- терминал ----------
 function initTerm() {
@@ -262,7 +264,7 @@ function renderPending(list) {
       <pre class="rewritten">${esc(p.rewritten)}</pre>
       <div class="rule">${esc(p.rule)}</div>
       <div class="row buttons">
-        ${p.action === "confirm_id" ? '<input class="typed" maxlength="4" placeholder="пин">' : ""}
+        ${p.action === "confirm_id" ? '<input class="typed" maxlength="2" placeholder="пин">' : ""}	  
         <button class="primary do-approve">✓ Выполнить</button>
         ${isFile ? "" : '<button class="do-edit">✎ Править</button>'}
         <button class="danger do-reject">✗ Отклонить</button>
@@ -367,6 +369,11 @@ async function renderHistory() {
   });
 }
 
+function clearFileState() {
+  filePathHidden = "";
+  $("#file-content").value = "";
+}
+
 // ---------- выполнение (единая карточка) ----------
 async function runCommand() {
   const msg = $("#run-msg");
@@ -382,10 +389,9 @@ async function runCommand() {
                            : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
     if (r.ok) {
       cmdInput.value = "";
-      $("#file-content").value = "";
-      filePathHidden = "";
+      clearFileState();
       autoGrow(cmdInput);
-    }
+    }						   
     pollState();
     return;
   }
@@ -404,13 +410,21 @@ async function runCommand() {
   pollState();
 }
 
- $("#btn-run").onclick = runCommand;
- $("#command-input").addEventListener("input", () => autoGrow($("#command-input"))); 
- $("#command-input").addEventListener("keydown", (e) => {
+$("#btn-run").onclick = runCommand;
+
+$("#command-input").addEventListener("input", () => {
+  autoGrow($("#command-input"));
+  if (filePathHidden || $("#file-content").value.trim()) {
+    clearFileState();
+    $("#run-msg").textContent = "команда — ожидавшая отправка файла отменена";
+  }
+});
+
+$("#command-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runCommand(); }
 });
 
- $("#btn-clip").onclick = async () => {
+$("#btn-clip").onclick = async () => {
   const msg = $("#run-msg");
   try {
     const text = await navigator.clipboard.readText();
@@ -430,7 +444,6 @@ async function runCommand() {
   }
 };
 
-
 // ---------- BYPASS ----------
 function showBypassModal(cur) {
   const ov = $("#bypass-overlay");
@@ -449,25 +462,29 @@ function showBypassModal(cur) {
     $("#bypass-prod").checked = false;
   }
 }
+
 function hideBypassModal() {
   const ov = $("#bypass-overlay");
   ov.classList.add("hidden");
   ov.style.display = "none";
 }
- $("#btn-bypass").onclick = () => showBypassModal(window._bypassState);
- $("#btn-bypass-cancel").onclick = hideBypassModal;
- $("#btn-bypass-on").onclick = async () => {
+
+$("#btn-bypass").onclick = () => showBypassModal(window._bypassState);
+$("#btn-bypass-cancel").onclick = hideBypassModal;
+$("#btn-bypass-on").onclick = async () => {
   const level = document.querySelector('input[name="bypass-level"]:checked').value;
   const prodOk = $("#bypass-prod").checked;
   if (level === "full" && !confirm("FULL: полная автономия, включая destructive и prod-цели.\nАктивировать?")) return;
   const r = await api("POST", "/api/bypass/on", { level, prod_ok: prodOk });
   if (r.ok) { hideBypassModal(); pollState(); }
 };
- $("#btn-bypass-off").onclick = async () => {
+
+$("#btn-bypass-off").onclick = async () => {
   await api("POST", "/api/bypass/off");
   hideBypassModal();
   pollState();
 };
+
 document.querySelectorAll('input[name="bypass-level"]').forEach((r) => {
   r.onchange = () => {
     $("#full-prod-row").classList.toggle("hidden", r.value !== "full");
@@ -475,7 +492,7 @@ document.querySelectorAll('input[name="bypass-level"]').forEach((r) => {
 });
 
 // ---------- kill / resume ----------
- $("#btn-kill").onclick = async (ev) => {
+$("#btn-kill").onclick = async (ev) => {
   const btn = ev.currentTarget;
   if (btn.dataset.confirm !== "1") {
     btn.dataset.confirm = "1";
@@ -487,7 +504,8 @@ document.querySelectorAll('input[name="bypass-level"]').forEach((r) => {
   await api("POST", "/api/kill");
   pollState();
 };
- $("#btn-resume").onclick = async () => { await api("POST", "/api/resume"); pollState(); };
+
+$("#btn-resume").onclick = async () => { await api("POST", "/api/resume"); pollState(); };
 
 // ---------- старт ----------
 initTerm();
@@ -519,6 +537,7 @@ async function bootstrap() {
   pollState();
   renderHistory();
 }
+
 bootstrap();
 setInterval(bootstrap, 5000);
 setInterval(pollState, 1000);
@@ -545,7 +564,7 @@ if ($("#hist-q") && $("#btn-hclear")) {
 
 
 // статистика: сброс счётчиков
- $("#btn-stats-reset").onclick = async () => {
+$("#btn-stats-reset").onclick = async () => {
   await api("POST", "/api/stats/reset");
   pollState();
 };

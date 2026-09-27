@@ -31,6 +31,7 @@ main {
 /* карточка Истории — занимает всё оставшееся место колонки */
 .card.hist-flex { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #history { flex: 1; min-height: 0; overflow-y: auto; max-height: none; border: 1px solid #26262b; border-radius: 6px; padding: 4px 6px; margin-top: 10px; }
+#approvals { max-height: 40vh; overflow-y: auto; padding-right: 4px; }
 /* карточка Выполнение: фикс-высота контента, textarea авторастущая но ограничена */
 .card:first-child textarea#command-input { max-height: 120px; }
 /* История-карточка: заголовок и поиск — фикс, #history — тянется */
@@ -68,7 +69,7 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .act-confirm_id { background:#42191b; color:var(--err); }
 .target { font-weight:700; color:#9ec1ff; }
 .code { font:700 16px Consolas,monospace; letter-spacing:2px; color:var(--warn); }
-.cmd, .rewritten { background:#0c0c0c; padding:6px; border-radius:6px; margin:4px 0; white-space:pre-wrap; word-break:break-all; font-size:12px; }
+.cmd, .rewritten { background:#0c0c0c; padding:6px; border-radius:6px; margin:4px 0; white-space:pre-wrap; word-break:break-all; font-size:12px; max-height:160px; overflow-y:auto; }
 .rewritten { color:var(--ok); }
 .rule { color:#888; font-size:11px; }
 .age { color:#888; font-size:11px; margin-left:auto; }
@@ -88,5 +89,5 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .bypass-opt { display:block; margin:10px 0; padding:8px 10px; border:1px solid #333; border-radius:6px; cursor:pointer; text-align:left; }
 .bypass-opt:hover { border-color:var(--accent); }
 .bypass-opt input[type="radio"], .bypass-opt input[type="checkbox"] { margin-right:8px; vertical-align:middle; }
-#command-input { resize: none; overflow: hidden; min-height: 36px; max-height: 200px; line-height: 1.4; }
+#command-input { resize: none; overflow-y: auto; min-height: 36px; max-height: 200px; line-height: 1.4; }
 .hist-date { background: #23232a; color: #9ec1ff; font-size: 11px; font-weight: 700; padding: 4px 8px; margin: 6px -6px 2px; border-radius: 4px; }

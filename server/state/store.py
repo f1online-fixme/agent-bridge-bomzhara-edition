@@ -1,8 +1,12 @@
 """Очередь подтверждений (AWAITING_APPROVAL): команды и доставка файлов.
 
-code — 6 hex-символов, крупно на карточке; для confirm_id человек обязан
-ввести его вручную. kind: "cmd" | "file" (у file — meta+content в памяти).
+code — 2 десятичные цифры, крупно на карточке; для confirm_id человек обязан
+ввести его вручную. Смысл пина — заставить оператора осмысленно посмотреть
+на карточку перед подтверждением, а не быть криптографическим барьером:
+эндпоинт и так требует валидный bridge-токен, без которого до пина всё равно
+не достучаться. kind: "cmd" | "file" (у file — meta+content в памяти).
 """
+
 from __future__ import annotations
 
 import threading
@@ -39,7 +43,7 @@ class ApprovalStore:
             rewritten_masked: str | None = None) -> Pending:
         p = Pending(
             id=f"apr_{uuid.uuid4().hex[:10]}",
-            code=f"{secrets.randbelow(10000):04d}",            
+            code=f"{secrets.randbelow(100):02d}",            
             raw=raw,
             item=item,
             rewritten_masked=rewritten_masked if rewritten_masked is not None
