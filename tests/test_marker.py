@@ -29,3 +29,16 @@ def test_guess_free_text():
 def test_guess_none():
     assert guess_prompt("BRIDGE> ") is None
     assert guess_prompt("") is None
+
+def test_collapse_cr_keeps_last_nonempty_segment():
+    """Финальный '\\r' без содержимого после него (просто возврат курсора)
+    не должен стирать уже напечатанные реальные данные строки — баг именно
+    так и терял вывод wmic."""
+    from server.terminal.marker import _collapse_cr
+    line = "some real data here\r   \r"   # последний сегмент — пустой/пробелы
+    assert _collapse_cr(line).strip() == "some real data here"
+
+    # старый корректный кейс — прогресс-бар, где финальный сегмент И ЕСТЬ
+    # настоящее содержимое — не должен сломаться
+    progress = "frame1\rframe2\rframe3 final"
+    assert _collapse_cr(progress) == "frame3 final"    

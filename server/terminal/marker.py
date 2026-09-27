@@ -43,15 +43,20 @@ def guess_prompt(tail: str) -> InputGuess | None:
 
 def _collapse_cr(text: str) -> str:
     """Схлопывает \\r-перезаписи одной видимой строки (прогресс-бары
-    Write-Progress, apt/curl/wget и подобное) до финального состояния —
-    так же, как это делает настоящий терминал, просто перерисовывая
-    курсор на месте вместо печати новой строки. Нужно и для вложенных
-    процессов (gsudo, ssh-цели), где подавить прогресс на источнике
-    мы не можем."""
-    return "\n".join(
-        (ln.rsplit("\r", 1)[-1] if "\r" in ln else ln)
-        for ln in text.split("\n")
-    )    
+    Write-Progress и построчная допечатка некоторых консольных утилит вроде
+    wmic) до последнего НЕПУСТОГО состояния — а не буквально последнего
+    сегмента. Иначе завершающий '\\r' без содержимого после него (просто
+    возврат курсора перед следующей операцией, без новой печати) стирал бы
+    уже напечатанные реальные данные этой строки целиком."""
+    out_lines = []
+    for ln in text.split("\n"):
+        if "\r" not in ln:
+            out_lines.append(ln)
+            continue
+        segments = ln.split("\r")
+        chosen = next((seg for seg in reversed(segments) if seg.strip()), "")
+        out_lines.append(chosen)
+    return "\n".join(out_lines)
 
 
 def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str]:

@@ -65,3 +65,10 @@ def test_progress_preference_suppressed():
     Подавляем прогресс на время команды, чтобы этот мусор не появлялся."""
     w = build_wrapped("Get-Date", "0123456789abcdef")
     assert "ProgressPreference = 'SilentlyContinue'" in w
+    
+    
+def test_negative_exit_code_detected():
+    """wsl.exe --help и подобные мета-флаги WSL возвращают
+    $LASTEXITCODE = -1 — маркер обязан парсить и отрицательные коды,
+    иначе такие команды никогда не считаются завершёнными."""
+    assert find_marker("__RDY_0123456789abcdef_-1__\nBRIDGE> ", "0123456789abcdef") == -1

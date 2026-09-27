@@ -445,6 +445,8 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
     runner: ExecRunner = app.state.runner
     if runner.busy():
         raise HTTPException(409, f"terminal busy: {runner.current_id}")
+    if not app.state.session.is_alive():
+        raise HTTPException(503, "shell-сессия мертва — нужен перезапуск сервера")
     exec_id = runner.start(command)
     if app.state.bypass.active:
         app.state.bypass.tick()
@@ -570,6 +572,10 @@ class AllQueue:
                 if runner.busy():
                     results.append({"target": item.target_name, "error": "terminal busy"})
                     break
+                if not app.state.session.is_alive():
+                    results.append({"target": item.target_name,
+                                    "error": "shell-сессия мертва — нужен перезапуск сервера"})
+                    break
                 exec_id = runner.start(command)
                 if app.state.bypass.active:
                     app.state.bypass.tick()
@@ -646,6 +652,9 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
         app.state.approvals.add_back(ap)
         app.state.journal.append({"event": "approve_busy", "approval_id": ap.id, "raw": ap.raw})
         raise HTTPException(409, f"terminal busy: {runner.current_id} — карточка возвращена в очередь, повтори позже")
+    if not app.state.session.is_alive():
+        app.state.approvals.add_back(ap)
+        raise HTTPException(503, "shell-сессия мертва — нужен перезапуск сервера")
 
     app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
                               "raw": ap.raw, "edited": ap.edited})
@@ -799,7 +808,10 @@ def api_execs(_: None = Depends(require_token)):
 @app.post("/api/type")
 def api_type(req: TypeRequest, _: None = Depends(require_token)):
     if req.text:
-        app.state.runner.type_text(req.text, req.submit)
+        try:
+            app.state.runner.type_text(req.text, req.submit)
+        except RuntimeError as e:
+            raise HTTPException(503, str(e))
     return {"ok": True}
 
 
@@ -948,6 +960,8 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         runner: ExecRunner = app.state.runner
         if runner.busy():
             return {"ok": False, "reply_text": f"[bridge] терминал занят ({runner.current_id}) — повтори позже"}
+        if not app.state.session.is_alive():
+            return {"ok": False, "reply_text": "[bridge] shell-сессия мертва — нужен перезапуск сервера"}
         vault: SecretVault = app.state.vault
         command = vault.resolve(item.rewritten)
         exec_id = runner.start(command)
@@ -1027,15 +1041,20 @@ def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_to
 
 @app.get("/api/boot")
 def api_boot(request: Request):
-    """Токен для same-origin панели (авто-подхват). Только same-origin:
-    CORS-allowlist даёт chat.z.ai GET-доступ, поэтому origin проверяем явно —
-    иначе страница чата могла бы вычитать токен моста."""
+    """Токен для авто-подхвата: панель (same-origin) и расширение
+    (chrome-extension://<id>, ID фиксируется в конфиге). Origin ОБЯЗАТЕЛЕН —
+    раньше его отсутствие полностью снимало проверку, и токен отдавался
+    любому локальному вызывающему без единого условия (curl/Invoke-WebRequest
+    по умолчанию Origin не шлют)."""
     host = request.headers.get("host", "")
     origin = request.headers.get("origin", "")
-    if origin:
-        o_host = origin.split("//", 1)[1] if "//" in origin else origin
-        if o_host != host:
-            raise HTTPException(403, "boot: origin/host mismatch")
+    if not origin:
+        raise HTTPException(403, "boot: origin required")
+    ext_id = app.state.cfg["auth"].get("extension_id")
+    same_origin = origin == f"http://{host}"
+    from_extension = bool(ext_id) and origin == f"chrome-extension://{ext_id}"
+    if not (same_origin or from_extension):
+        raise HTTPException(403, "boot: origin not allowed")
     return {"token": app.state.cfg["auth"]["token"]}
 
 

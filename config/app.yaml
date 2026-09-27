@@ -4,7 +4,8 @@ server:
 
 auth:
   header: X-Bridge-Token
-  token: dev-token-1        # РІ РїСЂРѕРґРµ СѓР±СЂР°С‚СЊ РёР· git / СЃРіРµРЅРµСЂРёСЂРѕРІР°С‚СЊ РїСЂРё СЃС‚Р°СЂС‚Рµ
+  token: dev-token-1
+  extension_id: hbbmmgjihcejghmceagkdbdmfnaaaoie
 
 terminal:
   shell: auto               # auto в†’ pwsh, fallback powershell

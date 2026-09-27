@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULTS: dict = {
     "server": {"host": "127.0.0.1", "port": 8765},
-    "auth": {"header": "X-Bridge-Token", "token": None},
+    "auth": {"header": "X-Bridge-Token", "token": None, "extension_id": None},
     "terminal": {
         "shell": "auto",
         "cols": 110,

@@ -74,6 +74,8 @@ class ExecRunner:
 
     def type_text(self, text: str, submit: bool = True) -> None:
         """Ручной ввод в живую сессию (пароли, ответы, свои команды)."""
+        if not self.session.is_alive():
+            raise RuntimeError("shell-сессия мертва — нужен перезапуск сервера")
         self.session.write(text + ("\n" if submit else ""))
 
     # -- внутреннее --
@@ -96,6 +98,12 @@ class ExecRunner:
                     self._finish(rec, "DONE", tail_n)
                     return
 
+                if not self.session.is_alive():
+                    self._finish(rec, "ERROR", tail_n,
+                                extra_note="[bridge] shell-сессия завершилась аварийно во время "
+                                           "исполнения этой команды — нужен перезапуск сервера")
+                    return
+
                 if time.monotonic() > deadline:
                     self._finish(rec, "TIMEOUT", tail_n)
                     return
@@ -116,9 +124,11 @@ class ExecRunner:
             if self.current_id == rec.id:
                 self.current_id = None
 
-    def _finish(self, rec: ExecRecord, state: str, tail_n: int) -> None:
+    def _finish(self, rec: ExecRecord, state: str, tail_n: int, extra_note: str | None = None) -> None:
         lines = clean_output(self.session.capture.since(self._start_pos),
                              rec.command, rec.nonce)
+        if extra_note:
+            lines = lines + [extra_note]
         rec.state = state
         rec.finished = time.time()
         rec.output_tail = self.mask_fn(mask_markers("\n".join(lines[-tail_n:])))
