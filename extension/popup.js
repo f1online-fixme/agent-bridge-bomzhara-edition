@@ -61,4 +61,9 @@ document.getElementById("s").onclick = async () => {
   checkServer();   // обновить статус после сохранения
 };
 
+document.getElementById("t-toggle").onclick = () => {
+  const t = document.getElementById("t");
+  t.type = t.type === "password" ? "text" : "password";
+};
+
 loadAll();

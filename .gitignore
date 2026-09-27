@@ -1,5 +1,6 @@
 config/hosts.yaml
 config/secrets.yaml
+config/token.secret
 logs/
 .venv/
 __pycache__/

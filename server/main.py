@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from server.config import load_config, load_yaml
+from server.config import load_config, load_yaml, resolve_token
 from server.router.pipeline import Pipeline
 from server.router.policy import PolicyEngine, SessionStats
 from server.router.secrets import SecretError, SecretVault
@@ -112,8 +112,7 @@ async def lifespan(app: FastAPI):
 
     app.state.runner = ExecRunner(session, cfg, app.state.journal, mask_fn=vault.mask)
 
-    token = cfg["auth"]["token"] or secrets.token_hex(16)
-    cfg["auth"]["token"] = token
+    cfg["auth"]["token"] = resolve_token(cfg)
 
     # PID-файл для watchdog
     pid_path = Path(cfg["paths"]["log_dir"]) / "bridge.pid"

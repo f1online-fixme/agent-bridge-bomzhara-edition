@@ -4,7 +4,7 @@ server:
 
 auth:
   header: X-Bridge-Token
-  token: dev-token-1
+  token: null                # не задано — сгенерируется и сохранится в config/token.secret
   extension_id: hbbmmgjihcejghmceagkdbdmfnaaaoie
 
 terminal:

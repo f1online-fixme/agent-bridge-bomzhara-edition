@@ -5,6 +5,8 @@
 <style>
   body { width: 280px; font: 13px system-ui, sans-serif; padding: 10px; margin: 0; }
   input[type=text] { width: 100%; box-sizing: border-box; padding: 6px; margin-top: 6px; }
+  #t { flex: 1; min-width: 0; box-sizing: border-box; padding: 6px; margin-top: 6px; }
+  #t-toggle { margin-top: 6px; padding: 6px 8px; cursor: pointer; }
   button { padding: 6px 14px; margin-top: 8px; cursor: pointer; }
   #s { width: 100%; }
   #st { margin-left: 8px; color: #2a7; }
@@ -20,7 +22,7 @@
   <div style="font-size:12px;margin-bottom:8px">
     Статус сервера: <span id="srv-status" style="font-weight:700">проверяю…</span>
   </div>
-  <label>Bridge token:<input id="t" placeholder="dev-token-1"></label>
+  <label>Bridge token:<input type="password" id="t" placeholder="dev-token-1"><button type="button" id="t-toggle" title="Показать/скрыть">👁</button></label>  
   <label>Устройство:<input id="device" placeholder="local / vps1 / srv1 / dev1 / router1"></label>
   <div class="info">Команды LLM будут направляться на выбранное устройство.</div>
 </div>

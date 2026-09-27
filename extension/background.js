@@ -34,6 +34,10 @@ async function swPollOnce() {
     const minCursor = Math.min(...tabs.map(t => tabCursors[t.id] ?? swLastEventId), swLastEventId);
     const r = await fetch(BRIDGE + "/ext/events_since/" + minCursor,
       { headers: { "X-Bridge-Token": token } });
+    if (r.status === 403) {
+      await chrome.storage.local.remove("bridge_token");
+      return;
+    }
     const d = await r.json().catch(() => null);
     if (d && d.events && d.events.length) {
       swLastEventId = d.events[d.events.length - 1].id;

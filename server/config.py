@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import copy
+import secrets
 from pathlib import Path
-
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,6 +32,25 @@ def _deep_merge(base: dict, overlay: dict) -> dict:
         else:
             out[k] = v
     return out
+    
+
+def resolve_token(cfg: dict) -> str:
+    """Токен моста: явное значение в app.yaml (если задано) побеждает; иначе —
+    персистентный секрет в config/token.secret, создаётся один раз со случайным
+    содержимым и переиспользуется при перезапусках. Не 'dev-token-1' и не новый
+    случайный токен на каждый рестарт — второе сломало бы и авто-подхват через
+    /api/boot для не-браузерных локальных обращений, и любую внешнюю
+    автоматизацию, читающую токен из файла напрямую."""
+    if cfg["auth"].get("token"):
+        return cfg["auth"]["token"]
+    token_path = ROOT / "config" / "token.secret"
+    if token_path.exists():
+        existing = token_path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    new_token = secrets.token_hex(24)
+    token_path.write_text(new_token, encoding="utf-8")
+    return new_token    
 
 
 def load_config(path: Path | None = None) -> dict:
