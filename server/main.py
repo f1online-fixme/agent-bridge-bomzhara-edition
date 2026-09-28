@@ -384,11 +384,20 @@ def _chat_tail(output_tail: str) -> str:
     return tail
 
 
+def _short_cmd(command: str) -> str:
+    """Команда в ответе чата — одной строкой-отрывком: полный текст модель
+    только что сама написала, а в композере он тратит токены впустую."""
+    limit = app.state.cfg["output"].get("chat_cmd_chars", 80)
+    one = " ".join((command or "").split())
+    return one if len(one) <= limit else one[:limit].rstrip() + " ..."
+
+
 def _format_chat_reply(target: str, command: str, exit_code, output_tail: str, ok: bool = True) -> str:
     """Единое форматирование ответа в composer чата — auto/bypass-исполнение
-    и exec_done после одобрения карточки."""
-    mark = "✓" if ok else "✗"
-    return f"[bridge] {mark} @{target} ❯ {command}\nexit {exit_code}\n─\n{_chat_tail(output_tail)}"
+    и exec_done после одобрения карточки. Модели нужен только результат:
+    без метки [bridge], без цели и без знака успеха (о нём говорит exit N).
+    target и ok оставлены в сигнатуре, чтобы не трогать места вызова."""
+    return f"❯ {_short_cmd(command)}\nexit {exit_code}\n─\n{_chat_tail(output_tail)}"
 
 
 def _raw_of(req: ExecRequest) -> str:
@@ -967,16 +976,23 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         if bp.active:
             bp.tick()
         rec = await _wait_terminal(runner, exec_id, req.wait_seconds)
+
+        view = rec_view(rec, vault)
+        if rec.state in TERMINAL_STATES:
+            reply = _format_chat_reply(item.target_name, plan.command,
+                                        view["exit_code"], view["output_tail"])
+        else:
+            reply = (f"❯ {_short_cmd(plan.command)}\n"
+                     f"⏳ не завершилась за {req.wait_seconds} с, терминал занят ({exec_id}); "
+                     f"результата пока нет — не повторяй команду")
+
         app.state.bus.publish("exec_done", source="ext", adapter=req.adapter,
                               exec_id=exec_id, raw=raw, target=item.target_name,
                               state=rec.state, exit_code=rec.exit_code,
-                              output_tail=rec.output_tail)
-        view = rec_view(rec, vault)
+                              output_tail=rec.output_tail, reply_text=reply)
         app.state.stats.record(raw, view["exit_code"])
         app.state.history.add({"raw": raw, "target": item.target_name,
                                "state": view["state"], "exit_code": view["exit_code"]})
-        reply = _format_chat_reply(item.target_name, plan.command,
-                                    view["exit_code"], view["output_tail"])
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 
     # без bypass и не-auto → карточка (адресуется адаптеру-отправителю)

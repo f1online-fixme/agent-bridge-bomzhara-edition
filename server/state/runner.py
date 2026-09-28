@@ -9,12 +9,11 @@ RUNNING → TIMEOUT | INTERRUPTED
 Секреты: всё, что пишется в журнал, проходит через mask_fn.
 """
 from __future__ import annotations
-
 import threading
 import time
 import uuid
+import subprocess
 from dataclasses import dataclass, field
-
 from server.terminal.marker import clean_output, guess_prompt
 from server.terminal.wrapper import build_wrapped, find_marker, mask_markers, new_nonce
 
@@ -70,7 +69,28 @@ class ExecRunner:
             return False
         self._cancel.set()
         self.session.write("\x03")  # Ctrl+C
+        # процессы, игнорирующие Ctrl+C (gsudo с долгим повышенным потомком,
+        # wsl.exe, долгий .NET-вызов), добиваем через 2с; сам shell остаётся жив
+        threading.Timer(2.0, self._kill_children).start()
         return True
+
+    def _kill_children(self) -> None:
+        """Убивает ПРЯМЫХ потомков shell (не сам shell) — приглашение возвращается.
+        Не трогаем, если за эти 2с уже стартовала новая команда."""
+        if self.busy():
+            return
+        pid = getattr(self.session.proc, "pid", None)
+        if not pid:
+            return
+        ps = ("Get-CimInstance Win32_Process -Filter 'ParentProcessId=%d' | "
+              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" % pid)
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                           capture_output=True, timeout=15,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.journal.append({"event": "kill_children", "shell_pid": pid})
+        except Exception as e:
+            print(f"[bridge] kill_children: {e!r}")
 
     def type_text(self, text: str, submit: bool = True) -> None:
         """Ручной ввод в живую сессию (пароли, ответы, свои команды)."""

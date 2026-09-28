@@ -186,6 +186,17 @@ function initBridge() {
       return false;
     }
   }
+  
+  let lastReportText = "", lastReportTs = 0;
+  
+  function fillReport(text) {
+    // прямой ответ /ext/exec и пуш exec_done несут один и тот же текст —
+    // второй раз тяжёлую вставку в композер не делаем
+    if (text === lastReportText && Date.now() - lastReportTs < 10000) return true;
+    const ok = fillInput(ADAPTER.input(), text);
+    if (ok) { lastReportText = text; lastReportTs = Date.now(); }
+    return ok;
+  }
 
   function autoSend() {
     return ADAPTER.send();
@@ -230,59 +241,96 @@ function initBridge() {
     return out;
   }
 
-  let lastHash = "", prevText = "", stableTicks = 0, busy = false;
+let lastHash = "", prevText = "", stableTicks = 0, busy = false;
 
-  async function dispatchCmd(body, msgHash, retry = 0) {
-    busy = true;
+// ---- дедуп по ТЕЛУ команды, а не по хэшу всего текста сообщения ----
+// Раньше ключом был хэш innerText всего сообщения: любая правка уже
+// обработанного сообщения (хвост при стриминге, «Thought for…»/тулбар,
+// старое сообщение снова стало lastMsg) давала новый хэш — и тот же блок
+// уходил на исполнение повторно.
+const STABLE_TICKS = 2;          // тиков по 700мс без изменений = сообщение «устоялось»
+const COOLDOWN_MS = 30000;       // после отправки тот же блок не подхватывается 30с
+const recentCmds = new Map();    // тело команды -> время ЗАВЕРШЕНИЯ последней отправки
+let lastCmdEl = null, lastCmdBody = "";   // из какого сообщения и что ушло последним
+
+async function dispatchCmd(body, msgHash, retry = 0) {
+  busy = true;
+  recentCmds.set(body, Date.now());
+  try {
+    let wait = 0;
+    while (!BRIDGE_TOKEN && wait < 15000 && ctxAlive()) {
+      await new Promise((x) => setTimeout(x, 500)); wait += 500;
+    }
+    if (!ctxAlive()) return;
+    let res = null;
     try {
-      let wait = 0;
-      while (!BRIDGE_TOKEN && wait < 15000 && ctxAlive()) {
-        await new Promise((x) => setTimeout(x, 500)); wait += 500;
-      }
-      if (!ctxAlive()) return;
-      let res = null;
-      try {
-        res = await chrome.runtime.sendMessage({
-          type: "extCommand", exec: true,
-          payload: { raw: body, msg_hash: msgHash, url: location.href, adapter: ADAPTER.name, wait_seconds: 45 },
-        });
-      } catch (e) {
-        console.error("[bridge-ext] SW недоступен:", e.message);
+      res = await chrome.runtime.sendMessage({
+        type: "extCommand", exec: true,
+        payload: { raw: body, msg_hash: msgHash, url: location.href, adapter: ADAPTER.name, wait_seconds: 45 },
+      });
+    } catch (e) {
+      console.error("[bridge-ext] SW недоступен:", e.message);
+      if (/Receiving end does not exist/i.test(e.message || "")) {
+        // до воркера не дошло — команда точно не исполнялась, повтор безопасен
         lastHash = "";
+        recentCmds.delete(body); lastCmdEl = null;
         fillInput(ADAPTER.input(), "[bridge] ✗ SW не ответил: " + e.message);
-        return;
+      } else {
+        // порт закрыт по пути (например, воркер остановлен на долгой команде):
+        // команда могла исполниться — повторно НЕ шлём, результат придёт событием
+        console.warn("[bridge-ext] ответ потерян, повтор не делаю");
       }
-      if (!res) { console.warn("[bridge-ext] SW вернул пусто — hash освобождён"); lastHash = ""; return; }
-      if (res.duplicate) {
-        retry = (retry || 0) + 1;
-        if (retry <= 3) {
-          console.log("[bridge-ext] дубль — осознанный повтор #" + retry);
-          return dispatchCmd(body, msgHash + "|r" + retry, retry);
-        }
-        console.warn("[bridge-ext] повторы исчерпаны");
-        return;
+      return;
+    }
+    if (!res) {
+      // пустой ответ: исход неизвестен — повторно не шлём (риск двойного исполнения)
+      console.warn("[bridge-ext] SW вернул пусто — повтор не делаю, жду событие");
+      return;
+    }
+    if (res.duplicate) {
+      retry = (retry || 0) + 1;
+      if (retry <= 3) {
+        console.log("[bridge-ext] дубль — осознанный повтор #" + retry);
+        return await dispatchCmd(body, msgHash + "|r" + retry, retry);
       }
-      console.log("[bridge-ext] ответ:", res);
-      if (res.reply_text) fillInput(ADAPTER.input(), res.reply_text);
-    } finally { busy = false; }
+      console.warn("[bridge-ext] повторы исчерпаны");
+      return;
+    }
+    console.log("[bridge-ext] ответ:", res);
+    if (res.ok === false) { recentCmds.delete(body); lastCmdEl = null; }   // не исполнялось (пауза/занят/отклонено)
+    if (res.reply_text) fillReport(res.reply_text);		
+  } finally {
+    if (recentCmds.has(body)) recentCmds.set(body, Date.now());   // окно считаем от завершения
+    busy = false;
   }
+}
 
-  setInterval(() => {
-    if (busy || !ADAPTER) return;
-    const msg = ADAPTER.lastMsg();
-    if (!msg) return;
-    const t = msg.innerText || "";
-    stableTicks = (t === prevText) ? stableTicks + 1 : 0;
-    prevText = t;
-    if (stableTicks < 2) return;
-    const h = hash(t);
-    if (h === lastHash) return;
-    lastHash = h;
-    const blocks = extractCommands(msg);
-    if (!blocks.length) return;
-    if (blocks.length > 1) console.warn("[bridge-ext] несколько блоков, отправляю последний");
-    dispatchCmd(blocks[blocks.length - 1].body, h);
-  }, 700);
+setInterval(() => {
+  if (busy || !ADAPTER) return;
+  const msg = ADAPTER.lastMsg();
+  if (!msg) return;
+  const t = msg.innerText || "";
+  stableTicks = (t === prevText) ? stableTicks + 1 : 0;
+  prevText = t;
+  if (stableTicks < STABLE_TICKS) return;
+  const h = hash(t);
+  if (h === lastHash) return;
+  lastHash = h;
+  const blocks = extractCommands(msg);
+  if (!blocks.length) return;
+  if (blocks.length > 1) console.warn("[bridge-ext] несколько блоков, отправляю последний");
+  const body = blocks[blocks.length - 1].body;
+
+  const prevTs = recentCmds.get(body);
+  const sameMsg = (msg === lastCmdEl && body === lastCmdBody);
+  if (sameMsg || (prevTs && Date.now() - prevTs < COOLDOWN_MS)) {
+    console.log("[bridge-ext] блок уже отработан — пропуск (" +
+                (sameMsg ? "то же сообщение" : "окно " + (COOLDOWN_MS / 1000) + "с") + ")");
+    return;
+  }
+  lastCmdEl = msg; lastCmdBody = body;
+  dispatchCmd(body, h);
+}, 700);
 
   /* ---- PUSH ---- */
   const seenEvents = new Set();
@@ -308,10 +356,12 @@ function initBridge() {
     }
 
     if (ev.kind === "exec_done") {
+      const cmdShort = (ev.raw || "").replace(/^@[a-z0-9_]+\s+/i, "").replace(/\s+/g, " ").slice(0, 80);
       const report = ev.reply_text ||
-        `[bridge] ✓ @${ev.target} ❯ ${(ev.raw || "").replace(/^@[a-z0-9_]+\s+/i, "")}\n` +
+        `❯ ${cmdShort}\n` +
         `exit ${ev.exit_code}\n─\n${(ev.output_tail || "(нет вывода)").trim()}`;
-      const inserted = fillInput(ADAPTER.input(), report);
+      const inserted = fillReport(report);
+
       console.log("[bridge-ext] exec_done обработан: inserted =", inserted, "| BYPASS_FULL =", window.__BYPASS_FULL__);	  
 
     if (window.__BYPASS_FULL__ && inserted) {
