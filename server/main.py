@@ -225,13 +225,6 @@ class BypassState:
 app.state.bypass = BypassState()
 
 
-def _last_active_adapter() -> str | None:
-    """Последний heartbeat-нувший адаптер — владелец панельных отчётов."""
-    if not app.state.adapters:
-        return None
-    return max(app.state.adapters.items(), key=lambda kv: kv[1]["ts"])[0]
-
-
 class History:
     """История команд для панели: append-only JSONL + in-memory хвост,
     загружаемый при старте (переживает перезапуски сервера)."""
@@ -535,7 +528,6 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
                                      rewritten_masked=f"{len(plan.items)} целей: " +
                                      ", ".join("@" + i.target_name for i in plan.items))
         ap.meta["plan"] = plan
-        ap.meta["adapter"] = _last_active_adapter()
         app.state.history.add({"raw": raw, "target": ", ".join("@" + i.target_name for i in plan.items),
                                "state": "awaiting", "action": "series"})
         app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
@@ -549,7 +541,6 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
 
     if item.action != "auto" and not _bypass_allows(item):
         ap = app.state.approvals.add(raw, item)
-        ap.meta["adapter"] = _last_active_adapter()
         app.state.history.add({"raw": raw, "target": item.target_name,
                                "state": "awaiting", "action": item.action})
         app.state.journal.append({
