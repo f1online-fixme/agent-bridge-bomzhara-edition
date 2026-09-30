@@ -117,16 +117,9 @@ const ADAPTERS = {
   "chat.deepseek.com": {
     name: "deepseek",
     lastMsg: () => [...document.querySelectorAll(".ds-markdown.ds-assistant-message-main-content")].pop() || null,
-    blocks: (el) => {
-      const out = [...el.querySelectorAll("pre")]
-        .map((p) => (p.textContent || "").trim())
-        .filter(Boolean);
-      if (out.length) return out;
-      return [...el.querySelectorAll("code")]
-        .filter((c) => !/codespan/i.test(c.className))
-        .map((c) => (c.textContent || "").trim())
-        .filter(Boolean);
-    },
+    blocks: (el) => [...el.querySelectorAll("pre")]
+      .map((p) => (p.textContent || "").trim())
+      .filter(Boolean),
     // непроверено — если автоотправка не сработает, пришли HTML поля ввода
     input: () => document.querySelector("textarea#chat-input") || document.querySelector("textarea"),
     kind: "textarea",
