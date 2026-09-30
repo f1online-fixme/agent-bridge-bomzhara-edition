@@ -352,6 +352,40 @@ _ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 _BAD_PATH_CHARS = set('<>"|?*\x00')
 
 
+class _FileValidationError(Exception):
+    pass
+
+
+def _create_file_approval(path: str, content: str, source: str | None = None):
+    """Общая валидация пути + создание карточки подтверждения для доставки
+    файла — /api/file и /ext/file делали это дословно одинаково, с риском
+    разойтись при правке одного места без другого (например, при ужесточении
+    _ABS_PATH_RE/_BAD_PATH_CHARS)."""
+    p = path.strip().strip('"')
+    if _BAD_PATH_CHARS.intersection(p) or not _ABS_PATH_RE.match(p):
+        raise _FileValidationError(f"нужен абсолютный путь без спецсимволов: {p}")
+    if Path(p).is_dir():
+        raise _FileValidationError(f"путь указывает на существующий каталог: {p}")
+    existed = Path(p).exists()
+    sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    ap = app.state.approvals.add(
+        raw=f"@file {p}", item=None, kind="file",
+        rewritten_masked=(f"{p}\n{len(content)} символов · sha256 {sha[:12]}…\n"
+                          + ("ПЕРЕЗАПИСЬ — бэкап будет создан" if existed else "новый файл")),
+    )
+    ap.content = content
+    ap.meta = {"path": p, "existed": existed, "sha256": sha}
+    app.state.history.add({"raw": f"@file {p}", "target": "local",
+                           "state": "awaiting", "action": "confirm_id"})
+    journal_event = {"event": "approval_created", "approval_id": ap.id,
+                     "kind": "file", "raw": f"@file {p}", "target": "local",
+                     "tier": "write", "action": "confirm_id"}
+    if source:
+        journal_event["source"] = source
+    app.state.journal.append(journal_event)
+    return ap
+
+
 def rec_view(r, vault: SecretVault) -> dict:
     return {
         "id": r.id, "command": vault.mask(r.command), "state": r.state,
@@ -831,27 +865,12 @@ def api_file(req: FileRequest, _: None = Depends(require_token)):
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     if req.target != "local":
         raise HTTPException(422, "доставка на ssh-цели — этап 4")
-    p = req.path.strip().strip('"')
-    if _BAD_PATH_CHARS.intersection(p) or not _ABS_PATH_RE.match(p):
-        raise HTTPException(422, "нужен абсолютный путь без спецсимволов")
-    if Path(p).is_dir():
-        raise HTTPException(422, "путь указывает на существующий каталог")
-    existed = Path(p).exists()
-    sha = hashlib.sha256(req.content.encode("utf-8")).hexdigest()
-    ap = app.state.approvals.add(
-        raw=f"@file {p}", item=None, kind="file",
-        rewritten_masked=(f"{p}\n{len(req.content)} символов · sha256 {sha[:12]}…\n"
-                          + ("ПЕРЕЗАПИСЬ — бэкап будет создан" if existed else "новый файл")),
-    )
-    ap.content = req.content
-    ap.meta = {"path": p, "existed": existed, "sha256": sha}
-    app.state.history.add({"raw": f"@file {p}", "target": "local",
-                           "state": "awaiting", "action": "confirm_id"})
-    app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
-                              "kind": "file", "raw": f"@file {p}", "target": "local",
-                              "tier": "write", "action": "confirm_id"})
+    try:
+        ap = _create_file_approval(req.path, req.content)
+    except _FileValidationError as e:
+        raise HTTPException(422, str(e))
     return {"status": "awaiting_approval", "approval_id": ap.id, "code": ap.code,
-            "path": p, "existed": existed}
+            "path": ap.meta["path"], "existed": ap.meta["existed"]}
 
 
 @app.get("/api/history")
@@ -924,8 +943,10 @@ class ExtExecRequest(ExtCommandRequest):
 
 @app.post("/ext/exec")
 async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(require_token)):
-    """Команда из чата → полный цикл. auto/BYPASS → исполнение; иначе карточка.
-    Дедуп: то же сообщение в 90-секундном окне = дубль; позже — осознанный повтор."""
+    """Команда из чата → полный цикл. auto/BYPASS → исполнение через общий
+    _execute() (тот же путь, что и /api/exec/-approve/-edit — раньше здесь
+    был отдельный инлайн-код с той же логикой, но без try/except SecretError);
+    иначе карточка. Дедуп: то же сообщение в 90-секундном окне = дубль."""
     origin = request.headers.get("origin", "")
     if not origin.startswith("chrome-extension://"):
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
@@ -956,20 +977,15 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
                                   "target": item.target_name, "tier": item.tier,
                                   "action": item.action if bypass_exec else "auto",
                                   "executed": True, "bypass": bp.active})
-        runner: ExecRunner = app.state.runner
-        if runner.busy():
-            return {"ok": False, "reply_text": f"[bridge] терминал занят ({runner.current_id}) — повтори позже"}
-        if not app.state.session.is_alive():
-            return {"ok": False, "reply_text": "[bridge] shell-сессия мертва — нужен перезапуск сервера"}
-        vault: SecretVault = app.state.vault
-        command = vault.resolve(item.rewritten)
-        exec_id = runner.start(command)
+        try:
+            view = await _execute(app, raw, item, approved=True, wait_seconds=req.wait_seconds)
+        except HTTPException as e:
+            return {"ok": False, "reply_text": f"[bridge] {e.detail}"}
         if bp.active:
             bp.tick()
-        rec = await _wait_terminal(runner, exec_id, req.wait_seconds)
 
-        view = rec_view(rec, vault)
-        if rec.state in TERMINAL_STATES:
+        exec_id = view["id"]
+        if view["state"] in TERMINAL_STATES:
             reply = _format_chat_reply(item.target_name, plan.command,
                                         view["exit_code"], view["output_tail"])
         else:
@@ -979,11 +995,8 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
 
         app.state.bus.publish("exec_done", source="ext", adapter=req.adapter,
                               exec_id=exec_id, raw=raw, target=item.target_name,
-                              state=rec.state, exit_code=rec.exit_code,
-                              output_tail=rec.output_tail, reply_text=reply)
-        app.state.stats.record(raw, view["exit_code"])
-        app.state.history.add({"raw": raw, "target": item.target_name,
-                               "state": view["state"], "exit_code": view["exit_code"]})
+                              state=view["state"], exit_code=view["exit_code"],
+                              output_tail=view["output_tail"], reply_text=reply)
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 
     # без bypass и не-auto → карточка (адресуется адаптеру-отправителю)
@@ -1023,26 +1036,12 @@ def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_to
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
     if app.state.paused:
         return {"ok": False, "reply_text": "[bridge] ⏸ пауза — resume в панели"}
-    p = req.path.strip().strip('"')
-    if _BAD_PATH_CHARS.intersection(p) or not _ABS_PATH_RE.match(p):
-        return {"ok": False, "reply_text": f"[bridge] ✗ плохой путь: {p}"}
-    if Path(p).is_dir():
-        return {"ok": False, "reply_text": f"[bridge] ✗ путь — каталог: {p}"}
-    existed = Path(p).exists()
-    sha = hashlib.sha256(req.content.encode("utf-8")).hexdigest()
-    ap = app.state.approvals.add(
-        raw=f"@file {p}", item=None, kind="file",
-        rewritten_masked=(f"{p}\n{len(req.content)} символов · sha256 {sha[:12]}…\n"
-                          + ("ПЕРЕЗАПИСЬ (бэкап будет создан)" if existed else "новый файл")),
-    )
-    ap.content = req.content
-    ap.meta = {"path": p, "existed": existed, "sha256": sha}
-    app.state.history.add({"raw": f"@file {p}", "target": "local",
-                           "state": "awaiting", "action": "confirm_id"})
-    app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
-                              "kind": "file", "raw": f"@file {p}", "target": "local",
-                              "tier": "write", "action": "confirm_id", "source": "ext"})
-    return {"ok": True, "approval_id": ap.id, "code": ap.code, "path": p, "existed": existed}
+    try:
+        ap = _create_file_approval(req.path, req.content, source="ext")
+    except _FileValidationError as e:
+        return {"ok": False, "reply_text": f"[bridge] ✗ {e}"}
+    return {"ok": True, "approval_id": ap.id, "code": ap.code,
+            "path": ap.meta["path"], "existed": ap.meta["existed"]}
 
 
 @app.get("/api/boot")

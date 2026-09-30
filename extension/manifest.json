@@ -3,11 +3,11 @@
   "name": "agent-bridge chat adapter",
   "version": "0.7.0",
   "permissions": ["storage"],
-  "host_permissions": ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*", "https://gemini.google.com/*", "http://127.0.0.1:8765/*"],
+  "host_permissions": ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*", "https://gemini.google.com/*", "https://chat.deepseek.com/*", "http://127.0.0.1:8765/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html" },
   "content_scripts": [
-    { "matches": ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*", "https://gemini.google.com/*"],
+    { "matches": ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*", "https://gemini.google.com/*", "https://chat.deepseek.com/*"],
       "js": ["content.js"], "run_at": "document_idle" }
   ]
 }

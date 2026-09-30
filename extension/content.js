@@ -114,6 +114,32 @@ const ADAPTERS = {
       return true;
     },
   },
+  "chat.deepseek.com": {
+    name: "deepseek",
+    lastMsg: () => [...document.querySelectorAll(".ds-markdown.ds-assistant-message-main-content")].pop() || null,
+    blocks: (el) => {
+      const out = [...el.querySelectorAll("pre")]
+        .map((p) => (p.textContent || "").trim())
+        .filter(Boolean);
+      if (out.length) return out;
+      return [...el.querySelectorAll("code")]
+        .filter((c) => !/codespan/i.test(c.className))
+        .map((c) => (c.textContent || "").trim())
+        .filter(Boolean);
+    },
+    // непроверено — если автоотправка не сработает, пришли HTML поля ввода
+    input: () => document.querySelector("textarea#chat-input") || document.querySelector("textarea"),
+    kind: "textarea",
+    send: () => {
+      const ta = document.querySelector("textarea#chat-input") || document.querySelector("textarea");
+      if (!ta) return false;
+      ta.focus();
+      ta.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+      }));
+      return true;
+    },
+  },  
 };
 
 const HOST = location.hostname.replace(/^www\./, "");
@@ -122,9 +148,10 @@ const ADAPTER = ADAPTERS[HOST];
 if (!ADAPTER) { console.warn("[bridge-ext] домен без адаптера:", HOST); }
 else {
   // ---------- проверка: адаптер включен в popup? ----------
-  chrome.storage.local.get(["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini"]).then((st) => {
+  chrome.storage.local.get(["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"]).then((st) => {
     const key = { "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt",
-                  "chat.qwen.ai": "ad_qwen", "gemini.google.com": "ad_gemini" }[HOST];
+                  "chat.qwen.ai": "ad_qwen", "gemini.google.com": "ad_gemini",
+                  "chat.deepseek.com": "ad_deepseek" }[HOST];  
     if (key && st[key] === false) {
       console.log("[bridge-ext] адаптер выключен в popup — content не активен");
       return;

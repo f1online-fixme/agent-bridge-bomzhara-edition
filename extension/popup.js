@@ -33,13 +33,14 @@ async function checkServer() {
 
 async function loadAll() {
   const s = await chrome.storage.local.get(
-    ["bridge_token", "target_device", "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini"]);
+    ["bridge_token", "target_device", "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"]);
   document.getElementById("t").value = s.bridge_token || "";
   document.getElementById("device").value = s.target_device || "";
   document.getElementById("ad-zai").checked = s.ad_zai !== false;
   document.getElementById("ad-gpt").checked = s.ad_gpt !== false;
   document.getElementById("ad-qwen").checked = s.ad_qwen !== false;
   document.getElementById("ad-gemini").checked = s.ad_gemini !== false;
+  document.getElementById("ad-deepseek").checked = s.ad_deepseek !== false;
   checkServer();   // проверка статуса при каждом открытии popup
 }
 
@@ -55,6 +56,7 @@ document.getElementById("s").onclick = async () => {
     ad_gpt: document.getElementById("ad-gpt").checked,
     ad_qwen: document.getElementById("ad-qwen").checked,
     ad_gemini: document.getElementById("ad-gemini").checked,
+    ad_deepseek: document.getElementById("ad-deepseek").checked,
   });
   st.textContent = "OK";
   setTimeout(() => { st.textContent = ""; }, 2000);
