@@ -86,15 +86,12 @@ const ADAPTERS = {
     name: "gemini",
     lastMsg: () => [...document.querySelectorAll("model-response, response-container")].pop() || null,
     blocks: (el) => {
-      const out = [];
-      el.querySelectorAll("code-block").forEach((cb) => {
-        const b = (cb.innerText || "").trim();
-        if (b) out.push(b);
-      });
+      const pick = (nodes) => [...nodes].map((n) => (n.textContent || "").trim()).filter(Boolean);
+      // приоритет — подтверждённая реальной вёрсткой разметка команды
+      let out = pick(el.querySelectorAll('[data-test-id="code-content"]'));
+      if (!out.length) out = pick(el.querySelectorAll("code-block"));
       if (!out.length) {
-        [...el.querySelectorAll("code")]
-          .filter((c) => !/codespan/i.test(c.className))
-          .forEach((c) => { const b = (c.textContent || "").trim(); if (b) out.push(b); });
+        out = pick([...el.querySelectorAll("code")].filter((c) => !/codespan/i.test(c.className)));
       }
       return out;
     },
