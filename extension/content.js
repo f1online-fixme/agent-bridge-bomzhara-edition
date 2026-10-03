@@ -7,6 +7,7 @@ const ADAPTERS = {
   "chat.z.ai": {
     name: "zai",
     lastMsg: () => [...document.querySelectorAll(".chat-assistant")].pop() || null,
+    generating: () => !!document.querySelector("button.rounded-full span.size-3.rounded-xs"),	
     blocks: (el) => {
       const legacy = [...el.querySelectorAll("code")]
         .filter((c) => !c.classList.contains("codespan"))
@@ -35,7 +36,13 @@ const ADAPTERS = {
   "chatgpt.com": {
     name: "gpt",
     lastMsg: () => [...document.querySelectorAll('[data-message-author-role="assistant"]')].pop() || null,
-    blocks: (el) => [...el.querySelectorAll("pre code")].map((c) => (c.textContent || "").trim()),
+    blocks: (el) => {
+      const cm = [...el.querySelectorAll(".cm-content")]
+        .map((c) => (c.textContent || "").trim())
+        .filter(Boolean);
+      if (cm.length) return cm;
+      return [...el.querySelectorAll("pre code")].map((c) => (c.textContent || "").trim()).filter(Boolean);
+    },
     input: () => document.querySelector("#prompt-textarea"),
     kind: "contenteditable",
     send: () => {
@@ -249,7 +256,7 @@ else {
         if (/^@[a-z0-9_]+\(/i.test(body)) continue;         // декоратор
         if (/[→←✓✗⚠]/.test(body)) continue;
         if (/;\s*$/.test(body)) continue;
-        if (body.length > 2000) continue;
+        if (body.length > 8000) continue;
         out.push({ kind: "cmd", body });
       }
       if (!out.length) {
@@ -333,6 +340,7 @@ else {
 
     setInterval(() => {
       if (busy || !ADAPTER) return;
+      if (ADAPTER.generating && ADAPTER.generating()) { stableTicks = 0; return; }  // сайт сам говорит «ещё печатает»
       const msg = ADAPTER.lastMsg();
       if (!msg) return;
       const t = msg.innerText || "";
