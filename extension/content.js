@@ -252,7 +252,6 @@ else {
       for (const b of ADAPTER.blocks(msgEl)) {
         const body = normalize(b);
         if (body.startsWith("@file ")) continue;            // file-канал: только панель
-        if (/^@/i.test(body)) continue;                     // строки с @ — контекст/цели, не команды
         if (/^@[a-z0-9_]+\(/i.test(body)) continue;         // декоратор
         if (/[→←✓✗⚠]/.test(body)) continue;
         if (/;\s*$/.test(body)) continue;
@@ -265,7 +264,7 @@ else {
           if (ln.startsWith("@file ")) continue;
           if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
           if (/^@[a-z0-9_]+\(/i.test(ln)) continue;
-          if (ln.length > 2000) continue;
+          if (ln.length > 8000) continue;
           if (/[→←✓✗⚠]/.test(ln)) continue;
           if (/;\s*$/.test(ln)) continue;
           out.push({ kind: "cmd", body: ln });

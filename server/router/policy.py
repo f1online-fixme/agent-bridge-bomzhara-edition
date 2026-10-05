@@ -24,24 +24,38 @@ _RANK = {"auto": 0, "confirm": 1, "confirm_id": 2}
 _TIER_RANK = {"read_only": 0, "reversible": 1, "system": 2, "destructive": 3}
 
 def _split_segments(command: str) -> list[str]:
-    """Грубое разбиение по ; и | вне кавычек (зеркало _segments() из
-    validate.py). Нужно, чтобы tier определялся по КАЖДОЙ части составной
-    команды — иначе 'cat x; Remove-Item -Force y' классифицировался бы
-    read_only только по первому токену всей строки целиком."""
+    """Грубое разбиение по ; , | (и || — само получается по-символьно) и &&
+    вне кавычек. && не ловился раньше — POSIX-шеллы (busybox ash на
+    OpenWRT-целях и т.п.) и PowerShell 7 понимают && как разделитель команд
+    ровно как ;, и без этого read_only-паттерн по первому сегменту пропускал
+    бы цепочку целиком, как и с ; до прошлого фикса."""
     parts, buf, q = [], [], None
-    for ch in command:
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
         if q:
             if ch == q:
                 q = None
             buf.append(ch)
-        elif ch in "'\"":
+            i += 1
+            continue
+        if ch in "'\"":
             q = ch
             buf.append(ch)
-        elif ch in ";|":
+            i += 1
+            continue
+        if ch in ";|":
             parts.append("".join(buf))
             buf = []
-        else:
-            buf.append(ch)
+            i += 1
+            continue
+        if ch == "&" and i + 1 < n and command[i + 1] == "&":
+            parts.append("".join(buf))
+            buf = []
+            i += 2
+            continue
+        buf.append(ch)
+        i += 1
     parts.append("".join(buf))
     return parts
 

@@ -35,21 +35,34 @@ class Issue:
     message: str
 
 def _segments(cmd: str) -> list[str]:
-    """Грубое разбиение по ; и | вне кавычек (для поиска bare exit)."""
+    """Грубое разбиение по ; , | и && вне кавычек (для поиска bare exit)."""
     parts, buf, q = [], [], None
-    for ch in cmd:
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
         if q:
             if ch == q:
                 q = None
             buf.append(ch)
-        elif ch in "'\"":
+            i += 1
+            continue
+        if ch in "'\"":
             q = ch
             buf.append(ch)
-        elif ch in ";|":
+            i += 1
+            continue
+        if ch in ";|":
             parts.append("".join(buf))
             buf = []
-        else:
-            buf.append(ch)
+            i += 1
+            continue
+        if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
+            parts.append("".join(buf))
+            buf = []
+            i += 2
+            continue
+        buf.append(ch)
+        i += 1
     parts.append("".join(buf))
     return parts
 

@@ -260,8 +260,8 @@ function renderPending(list) {
         <span class="age">${age}с</span>
       </div>
       <div class="code-line">код: <span class="code">${esc(p.code)}</span></div>
-      <pre class="cmd">${esc(p.raw)}</pre>
-      <pre class="rewritten">${esc(p.rewritten)}</pre>
+      <pre class="cmd" title="команда без обёртки сервера">${esc(p.raw)}</pre>
+      <pre class="rewritten" title="команда с обёрткой сервера">${esc(p.rewritten)}</pre>
       <div class="rule">${esc(p.rule)}</div>
       <div class="row buttons">
         ${p.action === "confirm_id" ? '<input class="typed" maxlength="2" placeholder="пин">' : ""}	  

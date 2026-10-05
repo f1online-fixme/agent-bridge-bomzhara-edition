@@ -140,3 +140,11 @@ def test_composite_command_takes_strictest_tier(tmp_path):
     assert item.tier == "reversible"
     assert item.action == "confirm_id"   # windows-local: reversible -> confirm_id
     assert "composite" in item.rule
+
+def test_composite_command_and_operator_takes_strictest_tier(tmp_path):
+    """&& должен резаться так же, как ; — иначе цепочка 'uname -a && rm -rf X'
+    классифицировалась бы целиком как read_only по первому сегменту."""
+    p = make_pipeline(tmp_path)
+    item = p.plan("@local uname -a && Remove-Item -Force y").items[0]
+    assert item.tier == "reversible"
+    assert "composite" in item.rule    
