@@ -42,6 +42,6 @@ class SecretVault:
 
     def mask(self, text: str) -> str:
         for name, v in self._values.items():
-            if len(v) >= _MASK_MIN_LEN and v in text:
+            if v and v in text:
                 text = text.replace(v, "{{" + name + "}}")
         return text

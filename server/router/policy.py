@@ -24,38 +24,26 @@ _RANK = {"auto": 0, "confirm": 1, "confirm_id": 2}
 _TIER_RANK = {"read_only": 0, "reversible": 1, "system": 2, "destructive": 3}
 
 def _split_segments(command: str) -> list[str]:
-    """Грубое разбиение по ; , | (и || — само получается по-символьно) и &&
-    вне кавычек. && не ловился раньше — POSIX-шеллы (busybox ash на
-    OpenWRT-целях и т.п.) и PowerShell 7 понимают && как разделитель команд
-    ровно как ;, и без этого read_only-паттерн по первому сегменту пропускал
-    бы цепочку целиком, как и с ; до прошлого фикса."""
+    """Грубое разбиение по ; , | (и ||) и & (и &&) вне кавычек. Одиночный &
+    в POSIX-шеллах (bash/ash — в т.ч. ssh/OpenWRT-цели) — оператор фона,
+    такой же реальный разделитель команд, как ; — без него 'ls & touch x'
+    классифицировался бы одним сегментом по первому слову. Разбиение может
+    только ужесточить итоговый tier, никогда не ослабить — лишний сплит не
+    теряет уже найденную опасность ни в одном сегменте."""
     parts, buf, q = [], [], None
-    i, n = 0, len(command)
-    while i < n:
-        ch = command[i]
+    for ch in command:
         if q:
             if ch == q:
                 q = None
             buf.append(ch)
-            i += 1
-            continue
-        if ch in "'\"":
+        elif ch in "'\"":
             q = ch
             buf.append(ch)
-            i += 1
-            continue
-        if ch in ";|":
+        elif ch in ";|&":
             parts.append("".join(buf))
             buf = []
-            i += 1
-            continue
-        if ch == "&" and i + 1 < n and command[i + 1] == "&":
-            parts.append("".join(buf))
-            buf = []
-            i += 2
-            continue
-        buf.append(ch)
-        i += 1
+        else:
+            buf.append(ch)
     parts.append("".join(buf))
     return parts
 
@@ -168,9 +156,9 @@ class SessionStats:
         self._last_raw = ""
         self.last_command_ts = None
 
-    def record(self, raw: str, exit_code) -> None:
+    def record(self, raw: str, exit_code, state: str | None = None) -> None:
         self.total += 1
-        if exit_code not in (0, None):
+        if exit_code not in (0, None) or (state and state != "DONE"):
             self.errors += 1
         if raw and raw == self._last_raw:
             self.repeats += 1

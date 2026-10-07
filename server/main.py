@@ -453,7 +453,7 @@ def _is_prod_target(name: str) -> bool:
 
 
 def _is_destructive_item(item) -> bool:
-    return item.action == "destructive"
+    return item.tier == "destructive"
 
 
 def _bypass_allows(item) -> bool:
@@ -652,7 +652,7 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
         resolved = ap.content or ""
         dest = Path(ap.meta["path"])
         backup = None
-        if ap.meta.get("existed"):
+        if ap.meta.get("existed") and dest.exists():
             bdir = Path(app.state.cfg["paths"]["log_dir"]) / "backups"
             bdir.mkdir(parents=True, exist_ok=True)
             backup = bdir / f"{time.strftime('%Y%m%d_%H%M%S')}_{dest.name}"
@@ -890,19 +890,21 @@ class ExtCommandRequest(BaseModel):
     url: str = Field(default="", max_length=500)
     adapter: str = Field(default="zai", max_length=32)
 
+
 _ext_seen: "OrderedDict[tuple, None]" = OrderedDict()   # дедуп: (msg_hash, окно 90с)
+_ext_lock = threading.Lock()
 
 
 def _ext_dedup(msg_hash: str) -> bool:
-    """True = дубль (в 90-секундном окне)."""
     key = (msg_hash, int(time.time() // 90))
-    if key in _ext_seen:
-        return True
-    _ext_seen[key] = None
-    while len(_ext_seen) > 400:
-        _ext_seen.popitem(last=False)
+    with _ext_lock:
+        if key in _ext_seen:
+            return True
+        _ext_seen[key] = None
+        while len(_ext_seen) > 400:
+            _ext_seen.popitem(last=False)
     return False
-
+    
 
 @app.post("/ext/command")
 def ext_command(req: ExtCommandRequest, request: Request, _: None = Depends(require_token)):

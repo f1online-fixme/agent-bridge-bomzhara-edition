@@ -23,6 +23,9 @@ try { chcp 65001 > $null } catch {}
  $env:SYSTEMD_PAGER = 'cat'
  $env:LESS          = '-FXR'
 
+# 5) прогресс-бары локальных cmdlet — в никуда
+$ProgressPreference = 'SilentlyContinue'
+
 function prompt { "BRIDGE> " }
 
 Write-Output "__BRIDGE_READY__"

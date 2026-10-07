@@ -27,7 +27,17 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("free_text", re.compile(r"\?\s*$")),
 ]
 
+
 _PROMPT_PREFIX_RE = re.compile(r"^(?:PS [^>]{0,120}>|BRIDGE>|>>)\s*")
+
+_PROGRESS_LINE_RE = re.compile(
+    r"^\[\s*(Выполнено|Completed|Processing|Идёт обработка)\s*\d+/\d+\+?\s*\]\s*$",
+    re.I,
+)
+
+_PROGRESS_TAIL_RE = re.compile(
+    r"\[\s*(Выполнено|Completed|Processing|Идёт обработка)\s*\d+/\d+\+?\s*\]"
+)
 
 
 def guess_prompt(tail: str) -> InputGuess | None:
@@ -89,6 +99,14 @@ def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str
             s = s[2:].strip()
             if not s:
                 continue
+        # Write-Progress от cmdlet'ов (локальных и удалённых через Invoke-Command)
+        # ConPTY рендерит его как обычный текст; убираем и строки-бары целиком,
+        # и бары как суффикс к полезной строке
+        if _PROGRESS_LINE_RE.match(s):
+            continue
+        s = _PROGRESS_TAIL_RE.sub("", s).rstrip()
+        if not s:
+            continue
         flat = "".join(s.split())
         # 1) префикс-проход имеет приоритет над структурными правилами:
         #    эхо-фрагменты обёртки содержат "$__bridge_ok" и пр., но съедаться

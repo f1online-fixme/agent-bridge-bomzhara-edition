@@ -147,4 +147,38 @@ def test_composite_command_and_operator_takes_strictest_tier(tmp_path):
     p = make_pipeline(tmp_path)
     item = p.plan("@local uname -a && Remove-Item -Force y").items[0]
     assert item.tier == "reversible"
-    assert "composite" in item.rule    
+    assert "composite" in item.rule
+
+def test_bypass_soft_blocks_destructive(tmp_path):
+    """SOFT должен пропускать всё, КРОМЕ destructive — именно это и было
+    сломано: _is_destructive_item сравнивал item.action (auto|confirm|
+    confirm_id) с 'destructive', а это значение tier, не action."""
+    from server.main import _bypass_allows, _is_destructive_item
+    p = make_pipeline(tmp_path)
+    item = p.plan("@local Remove-Item -Recurse -Force C:\\temp").items[0]
+    assert item.tier == "destructive"
+    assert _is_destructive_item(item) is True
+
+def test_bypass_allows_soft_rejects_destructive_end_to_end(tmp_path):
+    """Сквозная проверка _bypass_allows (не только _is_destructive_item) —
+    SOFT обязан отклонять destructive и пропускать всё остальное."""
+    from server.main import _bypass_allows, app
+    p = make_pipeline(tmp_path)
+    destructive = p.plan("@local Remove-Item -Recurse -Force C:\\temp").items[0]
+    safe = p.plan("@local touch /tmp/x").items[0]   # reversible, не destructive
+
+    app.state.bypass.on("soft", False)
+    try:
+        assert _bypass_allows(destructive) is False
+        assert _bypass_allows(safe) is True
+    finally:
+        app.state.bypass.off()
+
+def test_single_ampersand_is_also_a_separator(tmp_path):
+    """Одиночный & — фоновый разделитель в POSIX-шелле (bash/ash на
+    ssh-целях), не только &&. 'ls & touch /tmp/pwn' не должен
+    классифицироваться целиком как read_only по первому слову 'ls'."""
+    p = make_pipeline(tmp_path)
+    item = p.plan("@local ls & Remove-Item -Force /tmp/pwn").items[0]
+    assert item.tier != "read_only"
+    assert "composite" in item.rule

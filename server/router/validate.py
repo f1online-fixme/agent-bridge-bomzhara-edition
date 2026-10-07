@@ -10,21 +10,31 @@ _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _DECORATIVE_RE = re.compile(r"[→←✓✗⚠]")
 
 def _has_decorative_tail(command: str) -> bool:
-    """Стрелки/эмодзи = пояснение ТОЛЬКО если они вне кавычек И
-    вне позиции 'паттерна поиска' (стрелка внутри кавычек Select-String/grep
-    — легитимные данные). Практичный критерий: если команда содержит
-    Select-String/grep/findstr с паттерном — стрелки в паттерне = данные."""
-    if not _DECORATIVE_RE.search(command):
+    """Стрелки/эмодзи = пояснение ТОЛЬКО если они вне кавычек И вне позиции
+    'паттерна поиска' (стрелка внутри кавычек Select-String/grep — легитимные
+    данные). Раньше кавычки не отслеживались вовсе — echo "→" отклонялся
+    как декор, хотя символ там — обычные данные внутри строкового литерала."""
+    q = None
+    found_unquoted = False
+    for ch in command:
+        if q:
+            if ch == q:
+                q = None
+            continue
+        if ch in "'\"":
+            q = ch
+        elif _DECORATIVE_RE.match(ch):
+            found_unquoted = True
+    if not found_unquoted:
         return False
     # если команда — поиск/фильтр (Select-String, grep, Where-Object) —
     # стрелки в паттерне = данные, не декор
     if re.search(r"\b(Select-String|grep|Where-Object|findstr|sls)\b", command, re.I):
         return False
-    # стрелки после @цели без кавычек-контекста = декор
     return True
 
 _FOREVER: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"\b(tail|journalctl|docker\s+logs|kubectl\s+logs)\b[^|;&]*\s(?:-f|--follow)\b"), "infinite -f"),
+    (re.compile(r"\b(tail|journalctl|docker\s+logs|kubectl\s+logs)\b[^|;&]*\s(?:-f|--follow|-F)\b", re.I), "infinite -f"),
     (re.compile(r"^\s*watch\s"), "watch"),
     (re.compile(r"^\s*(top|htop|less|more)\b"), "interactive TUI"),
 ]
@@ -35,34 +45,21 @@ class Issue:
     message: str
 
 def _segments(cmd: str) -> list[str]:
-    """Грубое разбиение по ; , | и && вне кавычек (для поиска bare exit)."""
+    """Грубое разбиение по ; , | и & вне кавычек (для поиска bare exit)."""
     parts, buf, q = [], [], None
-    i, n = 0, len(cmd)
-    while i < n:
-        ch = cmd[i]
+    for ch in cmd:
         if q:
             if ch == q:
                 q = None
             buf.append(ch)
-            i += 1
-            continue
-        if ch in "'\"":
+        elif ch in "'\"":
             q = ch
             buf.append(ch)
-            i += 1
-            continue
-        if ch in ";|":
+        elif ch in ";|&":
             parts.append("".join(buf))
             buf = []
-            i += 1
-            continue
-        if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
-            parts.append("".join(buf))
-            buf = []
-            i += 2
-            continue
-        buf.append(ch)
-        i += 1
+        else:
+            buf.append(ch)
     parts.append("".join(buf))
     return parts
 
@@ -82,7 +79,7 @@ def has_unquoted_redirect(cmd: str) -> bool:
 
 def validate(command: str) -> list[Issue]:
     issues: list[Issue] = []
-    if "\n" in command.strip():
+    if "\n" in command or "\r" in command:
         issues.append(Issue("multiline", "команда должна быть одной строкой (контракт)"))
     if len(command) > MAX_LEN:
         issues.append(Issue("too_long", f"> {MAX_LEN} символов"))

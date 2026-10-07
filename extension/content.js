@@ -433,5 +433,26 @@ else {
       console.log("[bridge-ext] onMessage получил: busEvent", ev.kind, ev.id);
       handleEvent(ev);
     });
+
+    // ---- очистка коллекций от старых записей (иначе утечка памяти) ----
+    setInterval(() => {
+      if (!ctxAlive()) return;
+
+      // 1) recentCmds: удаляем записи старше COOLDOWN_MS * 2
+      const cutoff = Date.now() - COOLDOWN_MS * 2;
+      for (const [body, ts] of recentCmds) {
+        if (ts < cutoff) recentCmds.delete(body);
+      }
+
+      // 2) seenEvents: Set хранит порядок вставки — срезаем старейшие,
+      //    не пересоздавая объект (const безопасно)
+      if (seenEvents.size > 2000) {
+        const toRemove = seenEvents.size - 1000;
+        const it = seenEvents.values();
+        for (let i = 0; i < toRemove; i++) {
+          seenEvents.delete(it.next().value);
+        }
+      }
+    }, 30000);
   } // end if ADAPTER
 }
