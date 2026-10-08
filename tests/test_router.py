@@ -12,6 +12,24 @@ targets:
 """
 
 
+def patch_app_state(tmp_path, monkeypatch):
+    """Тестовый registry + bypass, проброшенные в app.state —
+    _bypass_allows/_is_prod_target читают их оттуда, не из Pipeline.
+
+    raising=False: в тестовом окружении lifespan не выполнялся, и
+    app.state.registry мог ещё не существовать. monkeypatch с raising=False
+    создаст атрибут, а в teardown удалит его — состояние приложения
+    восстанавливается корректно даже для отсутствовавших атрибутов.
+    """
+    from server.main import app, BypassState
+    hp = tmp_path / "hosts.yaml"
+    hp.write_text(HOSTS, encoding="utf-8")
+    reg = TargetRegistry(hp)
+    monkeypatch.setattr(app.state, "registry", reg, raising=False)
+    monkeypatch.setattr(app.state, "bypass", BypassState(), raising=False)
+    return Pipeline(reg, PolicyEngine(), SecretVault(tmp_path / "secrets.yaml"))
+
+    
 def test_resolve_tags_and_scopes(tmp_path):
     reg = TargetRegistry(_write(tmp_path, "hosts.yaml", HOSTS))
     assert [t.name for t in reg.resolve("all")] == ["vps1", "vps2"]
@@ -159,20 +177,26 @@ def test_bypass_soft_blocks_destructive(tmp_path):
     assert item.tier == "destructive"
     assert _is_destructive_item(item) is True
 
-def test_bypass_allows_soft_rejects_destructive_end_to_end(tmp_path):
+def test_bypass_allows_soft_rejects_destructive_end_to_end(tmp_path, monkeypatch):
     """Сквозная проверка _bypass_allows (не только _is_destructive_item) —
-    SOFT обязан отклонять destructive и пропускать всё остальное."""
-    from server.main import _bypass_allows, app
+    SOFT обязан отклонять destructive и пропускать всё остальное.
+
+    app.state.bypass подменяется через monkeypatch: тест не трогает
+    реальное состояние приложения, monkeypatch сам откатит подмену
+    в конце теста, вне зависимости от исключений.
+    """
+    from server.main import _bypass_allows, app, BypassState
+
+    bp = BypassState()
+    monkeypatch.setattr(app.state, "bypass", bp)
+
     p = make_pipeline(tmp_path)
     destructive = p.plan("@local Remove-Item -Recurse -Force C:\\temp").items[0]
     safe = p.plan("@local touch /tmp/x").items[0]   # reversible, не destructive
 
-    app.state.bypass.on("soft", False)
-    try:
-        assert _bypass_allows(destructive) is False
-        assert _bypass_allows(safe) is True
-    finally:
-        app.state.bypass.off()
+    bp.on("soft", False)
+    assert _bypass_allows(destructive) is False
+    assert _bypass_allows(safe) is True
 
 def test_single_ampersand_is_also_a_separator(tmp_path):
     """Одиночный & — фоновый разделитель в POSIX-шелле (bash/ash на
@@ -182,3 +206,76 @@ def test_single_ampersand_is_also_a_separator(tmp_path):
     item = p.plan("@local ls & Remove-Item -Force /tmp/pwn").items[0]
     assert item.tier != "read_only"
     assert "composite" in item.rule
+
+def test_bypass_soft_allows_system(tmp_path):
+    """SOFT блокирует только destructive и prod; system (sudo, set-service)
+    должен пропускаться — иначе soft фактически равен выключенному bypass."""
+    from server.main import _bypass_allows, app
+    p = make_pipeline(tmp_path)
+    item = p.plan("@vps2 sudo systemctl restart nginx").items[0]
+    assert item.tier == "system"
+    app.state.bypass.on("soft", False)
+    try:
+        assert _bypass_allows(item) is True
+    finally:
+        app.state.bypass.off()
+
+
+def test_bypass_prod_only_with_full_and_prod_ok(tmp_path, monkeypatch):
+    from server.main import _bypass_allows, app
+    p = patch_app_state(tmp_path, monkeypatch)
+    item = p.plan("@vps1 ufw status").items[0]
+    bp = app.state.bypass
+
+    bp.on("soft", True);  assert _bypass_allows(item) is False
+    bp.on("full", False); assert _bypass_allows(item) is False
+    bp.on("full", True);  assert _bypass_allows(item) is True
+
+
+def test_bare_exit_after_single_ampersand_detected():
+    from server.router.validate import validate
+    assert any(i.code == "exit_forbidden" for i in validate("echo hi & exit 0"))    
+
+
+def test_rewrite_identity_escaping():
+    import yaml as _y
+    from server.router.targets import _make_target, rewrite
+    spec = {"type": "ssh", "host": "1.2.3.4", "user": "root",
+            "identity": "C:\\Users\\O'Brien\\key"}
+    t = _make_target("vps_x", spec)
+    rw = rewrite(t, "ls")
+    assert "O''Brien" in rw          # удвоение кавычек
+    assert rw.count("'") % 2 == 0    # контейнер закрыт
+
+
+def test_make_target_rejects_bad_identity():
+    from server.router.targets import _make_target, ConfigError
+    import pytest
+    with pytest.raises(ConfigError):
+        _make_target("v", {"type": "ssh", "host": "1.2.3.4",
+                           "identity": "C:\\a\r\nb"})
+    with pytest.raises(ConfigError):
+        _make_target("v", {"type": "ssh", "host": "1.2.3.4",
+                           "identity": "C:\\a\x00b"})
+
+
+def test_short_secret_masked(tmp_path):
+    vault = SecretVault(_write(tmp_path, "s.yaml", 'secrets:\n  pin: "1234"'))
+    assert vault.mask("code=1234 end") == "code={{pin}} end"
+
+
+def test_redirect_quoting(tmp_path):
+    p = make_pipeline(tmp_path)
+
+    # 2>&1 — stderr-редирект, НЕ запись: read_only-команда остаётся read_only
+    assert p.plan('@local echo hi 2>&1').items[0].tier == "read_only"
+
+    # > внутри кавычек — данные, не запись
+    assert p.plan('@local echo "a > b"').items[0].tier == "read_only"
+
+    # >> вне кавычек — запись, поднимаем tier
+    assert p.plan('@local echo hi >> C:\\temp\\a.txt').items[0].tier != "read_only"
+
+    # неопознанная базовая команда (cmd) — reversible даже без redirect,
+    # это default-deny; тест фиксирует именно это, а не «cmd — read_only»
+    assert p.plan('@local cmd /c echo hi').items[0].tier == "reversible"

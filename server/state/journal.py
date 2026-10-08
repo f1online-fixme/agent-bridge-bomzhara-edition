@@ -11,6 +11,6 @@ class Journal:
         self.path = log_dir / "journal.jsonl"
 
     def append(self, event: dict) -> None:
-        event = {"ts": datetime.now(timezone.utc).isoformat(), **event}
+        event = {**event, "ts": datetime.now(timezone.utc).isoformat()}
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")

@@ -152,7 +152,7 @@ app.add_middleware(
 # ---------- push-шина (этап 5.1) ----------
 class EventBus:
     """Outbox событий для подписчиков (SSE-legacy + SW-поллинг events_since)."""
-    def __init__(self, capacity: int = 500):
+    def __init__(self, capacity: int = 2000):
         self._events: list[tuple[int, dict]] = []
         self._next_id = 1
         self._lock = threading.Lock()
@@ -247,10 +247,11 @@ class History:
                 self._items = self._items[-self._cap:]
         except OSError as e:
             print(f"[bridge] History: не удалось прочитать {self._path}: {e}")
-
     def add(self, rec: dict) -> None:
-        rec = {"ts": time.time(), **rec, "id": f"h_{int(time.time()*1000):x}",
-               "date": time.strftime("%d.%m.%Y %H:%M")}        
+        rec = {**rec,
+               "ts": time.time(),
+               "id": f"h_{int(time.time()*1000):x}",
+               "date": time.strftime("%d.%m.%Y %H:%M")}
         with self._lock:
             self._items.append(rec)
             self._items = self._items[-self._cap:]
@@ -983,8 +984,6 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
             view = await _execute(app, raw, item, approved=True, wait_seconds=req.wait_seconds)
         except HTTPException as e:
             return {"ok": False, "reply_text": f"[bridge] {e.detail}"}
-        if bp.active:
-            bp.tick()
 
         exec_id = view["id"]
         if view["state"] in TERMINAL_STATES:
@@ -1052,13 +1051,16 @@ def api_boot(request: Request):
     (chrome-extension://<id>, ID фиксируется в конфиге). Origin ОБЯЗАТЕЛЕН —
     раньше его отсутствие полностью снимало проверку, и токен отдавался
     любому локальному вызывающему без единого условия (curl/Invoke-WebRequest
-    по умолчанию Origin не шлют)."""
+    по умолчанию Origin не шлют)."""    
     host = request.headers.get("host", "")
     origin = request.headers.get("origin", "")
     if not origin:
         raise HTTPException(403, "boot: origin required")
     ext_id = app.state.cfg["auth"].get("extension_id")
-    same_origin = origin == f"http://{host}"
+
+    # схема от прокси, если есть, иначе — из самого запроса
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    same_origin = origin == f"{proto}://{host}"
     from_extension = bool(ext_id) and origin == f"chrome-extension://{ext_id}"
     if not (same_origin or from_extension):
         raise HTTPException(403, "boot: origin not allowed")

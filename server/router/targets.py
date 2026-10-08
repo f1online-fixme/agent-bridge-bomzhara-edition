@@ -42,9 +42,13 @@ def _make_target(name: str, spec: dict) -> Target:
     t = spec.get("type")
     if t not in ("ssh", "powershell"):
         raise ConfigError(f"{name}: type должен быть ssh|powershell")
+
     if t == "powershell":
+        if spec.get("identity") is not None:
+            raise ConfigError(f"{name}: identity не применима к powershell-цели")
         return Target(name=name, type=t, scope=spec.get("scope", "windows-local"),
                       tags=tuple(spec.get("tags") or []))
+
     host, user = str(spec.get("host", "")), str(spec.get("user", "root"))
     port = int(spec.get("port", 22))
     if not _HOST_RE.match(host):
@@ -53,10 +57,17 @@ def _make_target(name: str, spec: dict) -> Target:
         raise ConfigError(f"{name}: плохой user {user!r}")
     if not 1 <= port <= 65535:
         raise ConfigError(f"{name}: плохой port {port}")
+
+    identity = spec.get("identity")
+    if identity is not None:
+        identity = str(identity)
+        if any(ch in identity for ch in "\r\n\x00"):
+            raise ConfigError(f"{name}: identity содержит недопустимые символы")
+
     return Target(name=name, type=t, scope=spec.get("scope", "vps"),
                   tags=tuple(spec.get("tags") or []), host=host, user=user,
                   port=port, tty=bool(spec.get("tty", False)),
-                  identity=spec.get("identity"))
+                  identity=identity)
 
 
 class TargetRegistry:
@@ -109,7 +120,8 @@ def rewrite(target: Target, command: str) -> str:
     q = command.replace("'", "''")
     parts = ["ssh"]
     if target.identity:
-        parts += ["-i", f"'{target.identity}'"]
+        ident = target.identity.replace("'", "''")
+        parts += ["-i", f"'{ident}'"]
     parts += ["-p", str(target.port)]
     parts += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
               "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-T"]    

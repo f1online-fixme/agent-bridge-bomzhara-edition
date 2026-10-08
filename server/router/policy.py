@@ -24,28 +24,58 @@ _RANK = {"auto": 0, "confirm": 1, "confirm_id": 2}
 _TIER_RANK = {"read_only": 0, "reversible": 1, "system": 2, "destructive": 3}
 
 def _split_segments(command: str) -> list[str]:
-    """Грубое разбиение по ; , | (и ||) и & (и &&) вне кавычек. Одиночный &
-    в POSIX-шеллах (bash/ash — в т.ч. ssh/OpenWRT-цели) — оператор фона,
-    такой же реальный разделитель команд, как ; — без него 'ls & touch x'
-    классифицировался бы одним сегментом по первому слову. Разбиение может
-    только ужесточить итоговый tier, никогда не ослабить — лишний сплит не
-    теряет уже найденную опасность ни в одном сегменте."""
-    parts, buf, q = [], [], None
-    for ch in command:
-        if q:
-            if ch == q:
-                q = None
-            buf.append(ch)
-        elif ch in "'\"":
-            q = ch
-            buf.append(ch)
-        elif ch in ";|&":
-            parts.append("".join(buf))
-            buf = []
-        else:
-            buf.append(ch)
-    parts.append("".join(buf))
-    return parts
+  """Грубое разбиение по ; , | (и ||) и & (и &&) вне кавычек. Одиночный &
+  в POSIX-шеллах (bash/ash — в т.ч. ssh/OpenWRT-цели) — оператор фона,
+  такой же реальный разделитель команд, как ; — без него 'ls & touch x'
+  классифицировался бы одним сегментом по первому слову. Разбиение может
+  только ужесточить итоговый tier, никогда не ослабить — лишний сплит не
+  теряет уже найденную опасность ни в одном сегменте.
+
+  Исключение: &1, &2, &> — часть синтаксиса redirect (stderr → stdout
+  или в файл), а не разделитель команд. Без этого 'echo hi 2>&1'
+  разрезалось бы на 'echo hi 2' и '1', а '1' — неопознанная команда
+  → fallback reversible, что ложно поднимало tier read_only-команды."""
+  parts, buf, q = [], [], None
+  i, n = 0, len(command)
+  while i < n:
+      ch = command[i]
+      if q:
+          if ch == q:
+              q = None
+          buf.append(ch)
+          i += 1
+          continue
+      if ch in "'\"":
+          q = ch
+          buf.append(ch)
+          i += 1
+          continue
+      if ch in ";|":
+          parts.append("".join(buf))
+          buf = []
+          i += 1
+          continue
+      if ch == "&":
+          # && — разделитель команд
+          if i + 1 < n and command[i + 1] == "&":
+              parts.append("".join(buf))
+              buf = []
+              i += 2
+              continue
+          # &1, &2, &> — часть redirect, НЕ разделитель
+          if i + 1 < n and (command[i + 1].isdigit() or command[i + 1] == ">"):
+              buf.append(ch)
+              i += 1
+              continue
+          # одиночный & — разделитель (фоновое исполнение)
+          parts.append("".join(buf))
+          buf = []
+          i += 1
+          continue
+      buf.append(ch)
+      i += 1
+  parts.append("".join(buf))
+  return parts
 
 DEFAULT_MATRIX = {
     "vps": {"read_only": "auto", "reversible": "confirm", "destructive": "confirm_id", "system": "confirm_id"},

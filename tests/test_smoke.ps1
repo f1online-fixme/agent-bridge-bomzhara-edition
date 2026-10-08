@@ -1,8 +1,11 @@
 # tests/test_smoke.ps1 — приёмка этапа 1 (финал). Сервер должен быть запущен.
 param(
     [string]$Base = "http://127.0.0.1:8765",
-    [string]$Token = "dev-token-1"
+    [string]$Token = ""
 )
+if (-not $Token) {
+    $Token = (Get-Content "config\token.secret" -Raw).Trim()
+}
  $script:pass = 0; $script:fail = 0
 
 function Invoke-Api([string]$Method, [string]$Path, $Body = $null) {
@@ -19,7 +22,7 @@ function Assert([string]$Name, [bool]$Cond, $Detail = $null) {
            if ($Detail) { Write-Host "         $Detail" -ForegroundColor Yellow } }
 }
 function Start-Exec([string]$Command, [int]$Wait = 0) {
-    $resp = Invoke-Api Post "/api/exec" @{ command = $Command; wait_seconds = $Wait }
+    $resp = Invoke-Api Post "/api/exec" @{ raw = $Command; wait_seconds = $Wait }	
     if (-not $resp.ok) { throw "Start-Exec HTTP $($resp.status) — терминал занят предыдущим кейсом? Сначала разбери предыдущий FAIL." }
     return $resp.data
 }
@@ -83,8 +86,11 @@ Assert "409" ($c.status -eq 409) "status=$($c.status)"
 Write-Host "== 9. Interrupt =="
  $busyId = (Invoke-Api Get "/api/health").data.current
 Assert "занятая команда видна в health" (-not [string]::IsNullOrEmpty($busyId)) "current=$busyId"
+$t0 = Get-Date
 Invoke-Api Post "/api/interrupt" | Out-Null
  $r = Wait-State $busyId @("INTERRUPTED") 10
+ $elapsed = ((Get-Date) - $t0).TotalSeconds 
+Assert "INTERRUPTED быстрее 20с" ($elapsed -lt 15) "elapsed=$elapsed" 
 Assert "INTERRUPTED" ($r -and $r.state -eq "INTERRUPTED") "state=$($r.state)"
 Start-Sleep -Seconds 1
  $h2 = (Invoke-Api Get "/api/health").data
@@ -101,7 +107,8 @@ try {
 }
 
 Write-Host "== 11. Журнал =="
- $jl = Get-Content "logs\journal.jsonl" -Tail 40 | ForEach-Object { $_ | ConvertFrom-Json }
+ $logPath = Join-Path (Split-Path $PSScriptRoot -Parent) "logs\journal.jsonl"
+ $jl = Get-Content $logPath -Tail 40 | ForEach-Object { $_ | ConvertFrom-Json }
  $s = ($jl | Where-Object event -eq "exec_start").Count
  $e = ($jl | Where-Object event -eq "exec_end").Count
 Assert "start/end пары в journal" ($s -ge 7 -and $e -ge 7) "starts=$s ends=$e"

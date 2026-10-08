@@ -42,3 +42,18 @@ def test_collapse_cr_keeps_last_nonempty_segment():
     # настоящее содержимое — не должен сломаться
     progress = "frame1\rframe2\rframe3 final"
     assert _collapse_cr(progress) == "frame3 final"    
+    
+def test_clean_strips_progress_bar_lines():
+    from server.terminal.marker import clean_output
+    piece = ("result1\r\n"
+             "[Выполнено 0/2+                                        ]\r\n"
+             "Unregister-ScheduledTask ... -Confirm:$false\r\n"
+             "[Выполнено 2/2                                         ]\r\n"
+             "cleanup done\r\n"
+             "BRIDGE> ")
+    lines = clean_output(piece, command="")
+    assert "[Выполнено" not in "\n".join(lines)
+    assert lines == ["result1", "Unregister-ScheduledTask ... -Confirm:$false", "cleanup done"]    
+    
+def test_guess_none_ps_prompt():
+    assert guess_prompt("PS C:\\Users\\me> ") is None    

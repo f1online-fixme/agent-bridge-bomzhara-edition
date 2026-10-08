@@ -76,6 +76,25 @@ async function swPollOnce() {
 setInterval(swPollOnce, 1500);
 swPollOnce();
 
+// ---- очистка tabCursors от закрытых вкладок ----
+// Записи создаются в swPollOnce и иначе живут до перезапуска SW.
+// chrome.tabs.onRemoved срабатывает надёжнее и мгновенно, но интервал —
+// страховка на случай пропущенного события (SW уснул ровно в момент
+// закрытия вкладки, событие потеряно).
+chrome.tabs.onRemoved.addListener((tabId) => {
+  delete tabCursors[tabId];
+});
+
+setInterval(async () => {
+  try {
+    const tabs = await chrome.tabs.query({});
+    const alive = new Set(tabs.map((t) => t.id));
+    for (const id of Object.keys(tabCursors)) {
+      if (!alive.has(Number(id))) delete tabCursors[id];
+    }
+  } catch {}
+}, 60000);
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // токен для content
   if (msg.type === "getToken") {

@@ -32,6 +32,7 @@ class TerminalSession:
         self.ready = threading.Event()
         self._alive = True
         self._lock = threading.Lock()
+        self._ready_scan_pos = 0            # ← ДОБАВЛЕНО
         self._thread = threading.Thread(target=self._reader, daemon=True, name="conpty-reader")
         self._thread.start()
 
@@ -53,8 +54,11 @@ class TerminalSession:
                     self.capture.feed(data)
                     self.raw.feed(data)
                     self.view.feed(data)
-                if not self.ready.is_set() and READY_MARKER in self.capture.since(0):
-                    self.ready.set()
+                if not self.ready.is_set():
+                    tail = self.capture.since(self._ready_scan_pos)
+                    self._ready_scan_pos = len(self.capture)
+                    if READY_MARKER in tail:
+                        self.ready.set()
         except Exception as e:
             print(f"[bridge] READER УПАЛ: {e!r}")
             import traceback

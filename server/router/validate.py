@@ -64,7 +64,8 @@ def _segments(cmd: str) -> list[str]:
     return parts
 
 def has_unquoted_redirect(cmd: str) -> bool:
-    """'>' вне кавычек = запись. 2>/&> (stderr) не считаем."""
+    """'>' вне кавычек = запись. 2> и 2>&1 (только stderr) не считаем.
+    '&>' (stdout+stderr в файл) — считается."""
     q = None
     for i, ch in enumerate(cmd):
         if q:
@@ -73,7 +74,14 @@ def has_unquoted_redirect(cmd: str) -> bool:
             continue
         if ch in "'\"":
             q = ch
-        elif ch == ">" and (i == 0 or cmd[i - 1] not in "123&"):
+        elif ch == ">":
+            # 2> или 1> — stderr/stdout-num префикс: только stderr → не запись
+            # но: если перед числом стоит '&' — это '&>' → запись
+            if i > 0 and cmd[i - 1] in "12":
+                # проверяем ещё символ перед цифрой: '&2>' тоже запись
+                if i > 1 and cmd[i - 2] == "&":
+                    return True
+                continue
             return True
     return False
 

@@ -63,5 +63,17 @@ def test_clean_keeps_output_matching_command_arg():
     n = "0123456789abcdef"
     cmd = "Write-Output 123456:AAEXAMPLE-token"
     w = "".join(build_wrapped(cmd, n).split())
-    piece = f"{w[:60]}\r\n{w[60:]}\r\n123456:AAEXAMPLE-token\r\n__RDY_{n}_0__\r\nBRIDGE> "
+    mid = len(w) // 2
+    piece = f"{w[:mid]}\r\n{w[mid:]}\r\n123456:AAEXAMPLE-token\r\n__RDY_{n}_0__\r\nBRIDGE> "    
     assert clean_output(piece, cmd, n) == ["123456:AAEXAMPLE-token"]
+
+def test_capture_prune_returns_only_kept():
+    cap = OutputCapture(max_chars=100)
+    cap.feed(b"a" * 60)
+    cap.feed(b"b" * 60)   # всего 120, должно обрезаться
+    # после prune kept <= 100; since(0) вернёт kept, dropped потерян
+    s = cap.since(0)
+    assert len(s) <= 100
+    assert s.endswith("b" * 60)   # хвост сохранён
+    # а с позиции 120 — пусто
+    assert cap.since(120) == ""    
