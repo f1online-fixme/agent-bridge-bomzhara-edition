@@ -5,12 +5,12 @@
 <title>agent-bridge</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/vendor/xterm.css">
-<link rel="stylesheet" href="/style.css?v=24">
+<link rel="stylesheet" href="/style.css?v=34">
 </head>
 <body>
 <header>
   <div class="brand">agent-bridge</div>
-  <span id="ver" class="badge">v24</span>
+  <span id="ver" class="badge">v34</span>
   <span id="b-shell" class="badge">shell ?</span>
   <span id="b-ready" class="badge">ready ?</span>
   <span id="b-busy" class="badge">свободен</span>
@@ -42,9 +42,10 @@
       <h3>Выполнение</h3>
       <textarea id="command-input" rows="1" placeholder="@vps_1 ufw status verbose — или — файл из буфера"></textarea>
       <textarea id="file-content" rows="6" class="hidden" placeholder="содержимое файла"></textarea>
-      <div class="row">
+      <div class="row run-bar">
         <button id="btn-clip">Из буфера</button>
         <button id="btn-run" class="primary">Выполнить</button>
+        <button id="file-clear" class="hidden" title="Отменить загрузку файла">✕ Отменить</button>
         <span id="run-msg" class="msg"></span>
       </div>
     </div>
@@ -77,8 +78,8 @@
        Результаты автоматически возвращаются в чат-диалог (FULL).</p>
 
     <label class="bypass-opt">
-      <input type="radio" name="bypass-level" value="soft" checked>
-      SOFT — всё авто, кроме destructive и prod-целей (пин остаётся)
+      <input type="radio" name="bypass-level" value="soft">
+      SOFT — всё авто, кроме destructive и prod-целей (карточка без пина)
     </label>
 
     <label class="bypass-opt">
@@ -94,14 +95,14 @@
       </label>
     </div>
 
-    <div class="row" style="margin-top:10px">
+    <div class="row bypass-actions" style="margin-top:10px">
       <button id="btn-bypass-cancel">Отмена</button>
-      <button id="btn-bypass-on" class="danger">Активировать</button>
-      <button id="btn-bypass-off" class="danger hidden">Выключить BYPASS</button>
+      <button id="btn-bypass-on" class="danger">Включить</button>
+      <button id="btn-bypass-off" class="danger hidden">Выключить</button>
     </div>
   </div>
 </div>
 <script src="/vendor/xterm.js"></script>
-<script src="/app.js?v=24"></script>
+<script src="/app.js?v=34"></script>
 </body>
 </html>

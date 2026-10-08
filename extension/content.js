@@ -1,7 +1,12 @@
-/* v12: ЧЕТЫРЕ адаптера (zai/gpt/qwen/gemini), popup-переключатели адаптеров
-   (выключенный адаптер — content не активен на своём домене), push-поллинг,
-   FULL-автоотправка (20с), SOFT — fillInput и ждёт оператора. */
-console.log("[bridge-ext] content v12", location.hostname);
+/* v14: автоотправка в BYPASS full теперь работает и для СИНХРОННЫХ ответов
+   /ext/exec (отклонения валидатором: multiline/decorative/too_long/infinite/
+   exit_forbidden, multi-target из чата, пауза kill switch, HTTPException
+   внутри _execute). Раньше автоотправка висела ТОЛЬКО на событии exec_done
+   из шины, а синхронный reply_text → fillReport без отправки.
+
+   v13: подхват команд ТОЛЬКО из код-блоков.
+   v12: 4 адаптера, popup-переключатели, push-поллинг, FULL-автоотправка. */
+console.log("[bridge-ext] content v14", location.hostname);
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -12,8 +17,6 @@ const ADAPTERS = {
       const legacy = [...el.querySelectorAll("code")]
         .filter((c) => !c.classList.contains("codespan"))
         .map((c) => (c.textContent || "").trim());
-      // текущий рендер блоков кода на z.ai — CodeMirror, без единого <code>;
-      // текст строки собирается из подсвеченных <span> через textContent
       const codemirror = [...el.querySelectorAll(".cm-content")]
         .map((content) => [...content.querySelectorAll(".cm-line")]
           .map((ln) => ln.textContent || "")
@@ -94,7 +97,6 @@ const ADAPTERS = {
     lastMsg: () => [...document.querySelectorAll("model-response, response-container")].pop() || null,
     blocks: (el) => {
       const pick = (nodes) => [...nodes].map((n) => (n.textContent || "").trim()).filter(Boolean);
-      // приоритет — подтверждённая реальной вёрсткой разметка команды
       let out = pick(el.querySelectorAll('[data-test-id="code-content"]'));
       if (!out.length) out = pick(el.querySelectorAll("code-block"));
       if (!out.length) {
@@ -111,7 +113,6 @@ const ADAPTERS = {
                  document.querySelector('[contenteditable="true"]');
       if (!ed) return false;
       ed.focus();
-      // Gemini (Quill): отправка по keydown на ql-editor (проверено консольной пробой)
       ed.dispatchEvent(new KeyboardEvent("keydown", {
         key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
       }));
@@ -124,7 +125,6 @@ const ADAPTERS = {
     blocks: (el) => [...el.querySelectorAll("pre")]
       .map((p) => (p.textContent || "").trim())
       .filter(Boolean),
-    // непроверено — если автоотправка не сработает, пришли HTML поля ввода
     input: () => document.querySelector("textarea#chat-input") || document.querySelector("textarea"),
     kind: "textarea",
     send: () => {
@@ -144,7 +144,6 @@ const ADAPTER = ADAPTERS[HOST];
 
 if (!ADAPTER) { console.warn("[bridge-ext] домен без адаптера:", HOST); }
 else {
-  // ---------- проверка: адаптер включен в popup? ----------
   chrome.storage.local.get(["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"]).then((st) => {
     const key = { "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt",
                   "chat.qwen.ai": "ad_qwen", "gemini.google.com": "ad_gemini",
@@ -154,25 +153,22 @@ else {
       return;
     }
     initBridge();
-  }).catch(() => { initBridge(); });   // storage недоступен — работаем по умолчанию
+  }).catch(() => { initBridge(); });
 
   function initBridge() {
     let BRIDGE_TOKEN = "";
     function ctxAlive() {
       try { return !!chrome.runtime && !!chrome.runtime.id; } catch { return false; }
     }
-    // getToken + первая синхронизация bypass-уровня:
     if (ctxAlive()) {
       chrome.runtime.sendMessage({ type: "getToken" }, (r) => {
         BRIDGE_TOKEN = (r && r.token) || "";
-        syncBypassLevel();   // первая сверка после получения токена
+        syncBypassLevel();
       });
     }
 
-    // синхронизация bypass-уровня с сервером через SW
-    // (content не имеет CORS-доступа — запрос через SW; переживает F5/перезапуски)
     async function syncBypassLevel() {
-      if (!ctxAlive() || !BRIDGE_TOKEN) return;   // без токена — ждём следующий тик
+      if (!ctxAlive() || !BRIDGE_TOKEN) return;
       try {
         const r = await new Promise((resolve) => {
           chrome.runtime.sendMessage({ type: "getBypassState" }, (x) => resolve(x));
@@ -189,7 +185,6 @@ else {
       }
     }
 
-    // периодическая сверка bypass-уровня:
     setInterval(syncBypassLevel, 15000);
 
     function hash(s) {
@@ -235,11 +230,29 @@ else {
       return ADAPTER.send();
     }
 
+    // v14: автоотправка в BYPASS full вынесена в отдельную функцию — раньше
+    // висела ТОЛЬКО на exec_done (событие из шины). Теперь вызывается и для
+    // синхронных ответов /ext/exec (отклонено валидатором, multi-target из
+    // чата, пауза kill switch, HTTPException внутри _execute) — они тоже
+    // вставляют reply_text в композер, но события exec_done не порождают.
+    function maybeAutoSend(inserted) {
+      if (!window.__BYPASS_FULL__) return;
+      if (!inserted) {
+        console.log("[bridge-ext] FULL: текст не вставлен — автоотправка пропущена");
+        return;
+      }
+      console.log("[bridge-ext] FULL: авто-отправка через 20с");
+      setTimeout(() => {
+        if (!window.__BYPASS_FULL__) { console.log("[bridge-ext] FULL выключен — отмена"); return; }
+        if (autoSend()) console.log("[bridge-ext] FULL: авто-отправка выполнена");
+        else console.warn("[bridge-ext] авто-отправка не удалась — отправь Enter вручную");
+      }, 20000);
+    }
+
     function selectorsOk() {
       return !!ADAPTER.input();
     }
 
-    // heartbeat:
     setInterval(() => {
       if (!ctxAlive()) return;
       chrome.runtime.sendMessage({ type: "heartbeat", payload: {
@@ -247,27 +260,26 @@ else {
     }, 20000);
 
     function extractCommands(msgEl) {
+      // v13: команды берём ТОЛЬКО из код-блоков.
       const out = [];
       const normalize = (s) => (s || "").replace(/\u00A0/g, " ").trim();
-      for (const b of ADAPTER.blocks(msgEl)) {
+      const blocks = ADAPTER.blocks(msgEl);
+
+      for (const b of blocks) {
         const body = normalize(b);
-        if (body.startsWith("@file ")) continue;            // file-канал: только панель
-        if (/^@[a-z0-9_]+\(/i.test(body)) continue;         // декоратор
+        if (!body) continue;
+        if (body.startsWith("@file ")) continue;
+        if (/^@[a-z0-9_]+\(/i.test(body)) continue;
         if (/[→←✓✗⚠]/.test(body)) continue;
         if (/;\s*$/.test(body)) continue;
         if (body.length > 8000) continue;
         out.push({ kind: "cmd", body });
       }
-      if (!out.length) {
-        for (const ln0 of (msgEl.innerText || "").split("\n")) {
-          const ln = normalize(ln0);
-          if (ln.startsWith("@file ")) continue;
-          if (!/^@[a-z0-9_]+\s/i.test(ln)) continue;
-          if (/^@[a-z0-9_]+\(/i.test(ln)) continue;
-          if (ln.length > 8000) continue;
-          if (/[→←✓✗⚠]/.test(ln)) continue;
-          if (/;\s*$/.test(ln)) continue;
-          out.push({ kind: "cmd", body: ln });
+
+      if (!out.length && !blocks.length) {
+        const text = msgEl.innerText || "";
+        if (/^\s*@[a-z0-9_]+\s/m.test(text)) {
+          console.log("[bridge-ext] @команда найдена в ТЕКСТЕ, но не в код-блоке — пропускаю (только код-блоки)");
         }
       }
       return out;
@@ -275,15 +287,10 @@ else {
 
     let lastHash = "", prevText = "", stableTicks = 0, busy = false;
 
-    // ---- дедуп по ТЕЛУ команды, а не по хэшу всего текста сообщения ----
-    // Раньше ключом был хэш innerText всего сообщения: любая правка уже
-    // обработанного сообщения (хвост при стриминге, «Thought for…»/тулбар,
-    // старое сообщение снова стало lastMsg) давала новый хэш — и тот же блок
-    // уходил на исполнение повторно.
-    const STABLE_TICKS = 2;          // тиков по 700мс без изменений = сообщение «устоялось»
-    const COOLDOWN_MS = 30000;       // после отправки тот же блок не подхватывается 30с
-    const recentCmds = new Map();    // тело команды -> время ЗАВЕРШЕНИЯ последней отправки
-    let lastCmdEl = null, lastCmdBody = "";   // из какого сообщения и что ушло последним
+    const STABLE_TICKS = 2;
+    const COOLDOWN_MS = 30000;
+    const recentCmds = new Map();
+    let lastCmdEl = null, lastCmdBody = "";
 
     async function dispatchCmd(body, msgHash, retry = 0) {
       busy = true;
@@ -303,19 +310,15 @@ else {
         } catch (e) {
           console.error("[bridge-ext] SW недоступен:", e.message);
           if (/Receiving end does not exist/i.test(e.message || "")) {
-            // до воркера не дошло — команда точно не исполнялась, повтор безопасен
             lastHash = "";
             recentCmds.delete(body); lastCmdEl = null;
             fillInput(ADAPTER.input(), "[bridge] ✗ SW не ответил: " + e.message);
           } else {
-            // порт закрыт по пути (например, воркер остановлен на долгой команде):
-            // команда могла исполниться — повторно НЕ шлём, результат придёт событием
             console.warn("[bridge-ext] ответ потерян, повтор не делаю");
           }
           return;
         }
         if (!res) {
-          // пустой ответ: исход неизвестен — повторно не шлём (риск двойного исполнения)
           console.warn("[bridge-ext] SW вернул пусто — повтор не делаю, жду событие");
           return;
         }
@@ -329,17 +332,22 @@ else {
           return;
         }
         console.log("[bridge-ext] ответ:", res);
-        if (res.ok === false) { recentCmds.delete(body); lastCmdEl = null; }   // не исполнялось (пауза/занят/отклонено)
-        if (res.reply_text) fillReport(res.reply_text);
+        if (res.ok === false) { recentCmds.delete(body); lastCmdEl = null; }
+        if (res.reply_text) {
+          // v14: синхронный ответ (успех с executed:false или отклонение) —
+          // вставляем в композер и, если BYPASS full, планируем автоотправку.
+          const inserted = fillReport(res.reply_text);
+          maybeAutoSend(inserted);
+        }
       } finally {
-        if (recentCmds.has(body)) recentCmds.set(body, Date.now());   // окно считаем от завершения
+        if (recentCmds.has(body)) recentCmds.set(body, Date.now());
         busy = false;
       }
     }
 
     setInterval(() => {
       if (busy || !ADAPTER) return;
-      if (ADAPTER.generating && ADAPTER.generating()) { stableTicks = 0; return; }  // сайт сам говорит «ещё печатает»
+      if (ADAPTER.generating && ADAPTER.generating()) { stableTicks = 0; return; }
       const msg = ADAPTER.lastMsg();
       if (!msg) return;
       const t = msg.innerText || "";
@@ -371,8 +379,6 @@ else {
     function handleEvent(ev) {
       console.log("[bridge-ext] handleEvent вызван:", ev.kind, "id:", ev.id, "adapter:", ev.adapter, "| мой адаптер:", ADAPTER.name);
       if (ev.adapter && ev.adapter !== ADAPTER.name) { console.log("[bridge-ext] → чужой адаптер, молчим"); return; }
-      // результат исполнения без adapter — команда/файл запущены не из чата
-      // (например, из панели сервера напрямую) — ни в одну вкладку не вставляем
       const RESULT_KINDS = ["exec_done", "all_done", "file_done", "rejected"];
       if (RESULT_KINDS.includes(ev.kind) && !ev.adapter) {
         console.log("[bridge-ext] → результат без adapter (не из чата), молчим:", ev.kind);
@@ -402,14 +408,8 @@ else {
           `exit ${ev.exit_code}\n─\n${(ev.output_tail || "(нет вывода)").trim()}`;
         const inserted = fillReport(report);
         console.log("[bridge-ext] exec_done обработан: inserted =", inserted, "| BYPASS_FULL =", window.__BYPASS_FULL__);
-        if (window.__BYPASS_FULL__ && inserted) {
-          console.log("[bridge-ext] FULL: авто-отправка через 20с");
-          setTimeout(() => {
-            if (!window.__BYPASS_FULL__) { console.log("[bridge-ext] FULL выключен — отмена"); return; }
-            if (autoSend()) console.log("[bridge-ext] FULL: авто-отправка выполнена");
-            else console.warn("[bridge-ext] авто-отправка не удалась — отправь Enter вручную");
-          }, 20000);
-        }
+        // v14: автоотправка — через общую maybeAutoSend, чтобы логика была в одном месте.
+        maybeAutoSend(inserted);
       } else if (ev.kind === "all_done") {
         const rows = (ev.results || []).map(r => {
           const head = `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`;
@@ -426,33 +426,11 @@ else {
       }
     }
 
-    // приёмник событий от SW (раздача через tabs.sendMessage)
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg.type !== "busEvent") return;
       const ev = msg.event || {};
       console.log("[bridge-ext] onMessage получил: busEvent", ev.kind, ev.id);
       handleEvent(ev);
     });
-
-    // ---- очистка коллекций от старых записей (иначе утечка памяти) ----
-    setInterval(() => {
-      if (!ctxAlive()) return;
-
-      // 1) recentCmds: удаляем записи старше COOLDOWN_MS * 2
-      const cutoff = Date.now() - COOLDOWN_MS * 2;
-      for (const [body, ts] of recentCmds) {
-        if (ts < cutoff) recentCmds.delete(body);
-      }
-
-      // 2) seenEvents: Set хранит порядок вставки — срезаем старейшие,
-      //    не пересоздавая объект (const безопасно)
-      if (seenEvents.size > 2000) {
-        const toRemove = seenEvents.size - 1000;
-        const it = seenEvents.values();
-        for (let i = 0; i < toRemove; i++) {
-          seenEvents.delete(it.next().value);
-        }
-      }
-    }, 30000);
-  } // end if ADAPTER
+  }
 }

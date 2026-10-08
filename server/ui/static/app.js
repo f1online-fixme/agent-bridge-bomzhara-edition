@@ -1,6 +1,14 @@
-/* agent-bridge panel — v24
-   v24: BYPASS-режим — тумблер ⚡, модалка Soft/Full, красный бейдж. */
-console.log("[bridge] app.js v24");
+/* agent-bridge panel — v30
+   v30: модалка BYPASS — три кнопки (Отмена / Включить / Выключить).
+        Раньше «Активировать» и «Выключить» скрывались друг за другом,
+        из-за чего нельзя было переключить soft ↔ full без предварительного
+        отключения. Теперь «Включить» всегда видна и применяет текущий
+        выбор radio/checkbox; «Выключить» — только когда BYPASS активен.
+   v29: подкраска команд в Истории по tier.
+   v26: строка «Из буфера / ✕ Отменить / Записать» — единый стиль.
+   v25: файл-режим «Из буфера» — путь в command-input, статистика в подсказке.
+   v24.1: карточка под soft — без пина, бейдж ⚡ soft, оранжевая рамка. */
+console.log("[bridge] app.js v30");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -246,8 +254,11 @@ function renderPending(list) {
     const isFile = p.kind === "file";
     const editBlock = isFile ? "" :
       '<div class="edit-area hidden"><textarea rows="3"></textarea><button class="do-save">Сохранить план</button></div>';
+    // pinRequired: только если action=confirm_id и карточка НЕ создана под bypass soft
+    const pinRequired = p.action === "confirm_id" && !p.bypass_soft;
     const card = document.createElement("div");
-    card.className = "approval " + (p.action === "confirm_id" ? "pin-required" : "click-only");
+    card.className = "approval " + (pinRequired ? "pin-required" : "click-only")
+                   + (p.bypass_soft ? " bypass-soft" : "");
     card.dataset.aprId = p.id;
     card.dataset.created = p.created;
     card.innerHTML = `
@@ -257,14 +268,16 @@ function renderPending(list) {
         <span class="badge tier-${esc(p.tier)}">${esc(p.tier)}</span>
         ${isFile ? '<span class="badge">файл</span>' : ""}
         ${p.edited ? '<span class="badge">правлена</span>' : ""}
+        ${p.bypass_soft ? '<span class="badge bypass-soft" title="bypass soft: пин не требуется">⚡ soft</span>' : ""}
         <span class="age">${age}с</span>
       </div>
       <div class="code-line">код: <span class="code">${esc(p.code)}</span></div>
+      ${p.bypass_soft ? '<div class="bypass-note">⚡ bypass soft — подтверждение кнопкой «Выполнить», пин не требуется</div>' : ""}
       <pre class="cmd" title="команда без обёртки сервера">${esc(p.raw)}</pre>
       <pre class="rewritten" title="команда с обёрткой сервера">${esc(p.rewritten)}</pre>
       <div class="rule">${esc(p.rule)}</div>
       <div class="row buttons">
-        ${p.action === "confirm_id" ? '<input class="typed" maxlength="2" placeholder="пин">' : ""}	  
+        ${pinRequired ? '<input class="typed" maxlength="2" placeholder="пин">' : ""}	  
         <button class="primary do-approve">✓ Выполнить</button>
         ${isFile ? "" : '<button class="do-edit">✎ Править</button>'}
         <button class="danger do-reject">✗ Отклонить</button>
@@ -354,7 +367,9 @@ async function renderHistory() {
       html += `<div class="hist-date">${esc(d || "без даты")}</div>`;
       lastDate = d;
     }
-    html += `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Повторить">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code>${esc(x.raw)}</code></div>`;
+    // подкраска команды по tier: read_only — дефолт, остальные — серверными классами
+    const tierCls = x.tier ? ` class="tier-${esc(x.tier)}"` : "";
+    html += `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Повторить">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code${tierCls}>${esc(x.raw)}</code></div>`;
   }
   box.innerHTML = html || '<div class="empty">пусто</div>';
 
@@ -369,9 +384,60 @@ async function renderHistory() {
   });
 }
 
-function clearFileState() {
+// ---------- ФАЙЛ-РЕЖИМ (@file из буфера) ----------
+// filePathHidden и #file-content — скрытое хранилище.
+// В UI файл показан «шапкой» @file <путь> в #command-input (readonly)
+// + статистика в подсказке + кнопка «Записать» + кнопка «✕ Отменить».
+
+function fmtBytes(b) {
+  if (b < 1024) return b + " B";
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " КБ";
+  return (b / 1024 / 1024).toFixed(2) + " МБ";
+}
+
+function fileStats(content) {
+  if (!content) return { lines: 0, nonEmpty: 0, bytes: 0 };
+  const lines = content.split(/\r?\n/);
+  // trailing empty element после финального \n — не «строка»
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  return {
+    lines: lines.length,
+    nonEmpty: lines.filter((l) => l.trim()).length,
+    bytes: new TextEncoder().encode(content).length,
+  };
+}
+
+function enterFileMode(path, content) {
+  filePathHidden = path;
+  $("#file-content").value = content;
+
+  const ci = $("#command-input");
+  ci.value = "@file " + path;
+  ci.readOnly = true;
+  ci.classList.add("file-mode");
+  autoGrow(ci);
+
+  const st = fileStats(content);
+  $("#run-msg").textContent =
+    `файл · ${st.lines} строк · ${st.nonEmpty} непустых · ${fmtBytes(st.bytes)} · «Записать» → карточка`;
+
+  $("#btn-run").textContent = "Записать";
+  $("#file-clear").classList.remove("hidden");
+}
+
+function exitFileMode(hint) {
   filePathHidden = "";
   $("#file-content").value = "";
+
+  const ci = $("#command-input");
+  ci.value = "";
+  ci.readOnly = false;
+  ci.classList.remove("file-mode");
+  autoGrow(ci);
+
+  $("#btn-run").textContent = "Выполнить";
+  $("#file-clear").classList.add("hidden");
+  $("#run-msg").textContent = hint || "";
 }
 
 // ---------- выполнение (единая карточка) ----------
@@ -384,14 +450,18 @@ async function runCommand() {
   if (content.trim()) {
     if (!filePathHidden) { msg.textContent = "файл без пути — вставь @file из буфера"; return; }
     msg.textContent = "…";
-    const r = await api("POST", "/api/file", { target: "local", path: filePathHidden, content });
-    msg.textContent = r.ok ? "ждёт карточки → пин в панели"
-                           : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
-    if (r.ok) {
-      cmdInput.value = "";
-      clearFileState();
-      autoGrow(cmdInput);
-    }						   
+    const btnRun = $("#btn-run");
+    btnRun.disabled = true;
+    try {
+      const r = await api("POST", "/api/file", { target: "local", path: filePathHidden, content });
+      if (r.ok) {
+        exitFileMode("ждёт карточки → пин в панели");
+      } else {
+        msg.textContent = "HTTP " + r.status + ": " + JSON.stringify(r.data);
+      }
+    } finally {
+      btnRun.disabled = false;
+    }
     pollState();
     return;
   }
@@ -414,44 +484,72 @@ $("#btn-run").onclick = runCommand;
 
 $("#command-input").addEventListener("input", () => {
   autoGrow($("#command-input"));
-  if (filePathHidden || $("#file-content").value.trim()) {
-    clearFileState();
-    $("#run-msg").textContent = "команда — ожидавшая отправка файла отменена";
-  }
 });
 
 $("#command-input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runCommand(); }
+  if (e.key === "Enter" && !e.shiftKey && !$("#command-input").readOnly) {
+    e.preventDefault();
+    runCommand();
+  }
 });
 
 $("#btn-clip").onclick = async () => {
   const msg = $("#run-msg");
   try {
     const text = await navigator.clipboard.readText();
-    const m = text.match(/^@file[ \t]+(.+)[\r\n]+([\s\S]*)$/);
-    if (m) {
-      filePathHidden = m[1].trim();
-      $("#file-content").value = m[2];
-      msg.textContent = "файл: " + filePathHidden + " — «Выполнить» отправит карточку";
+    const trimmed = text.trim();
+
+    // Явное распознавание @file — ДО общего fallback'а. Иначе «@file C:\path»
+    // без тела уйдёт в #command-input как команда и сервер ответит
+    // 422 data_block («@file-блоки данных — доставка в этапе 3»).
+    if (/^@file\b/i.test(trimmed)) {
+      const lines = trimmed.split(/\r?\n/);
+      const firstLine = lines[0];
+      const path = firstLine.replace(/^@file[ \t]+/i, "").trim();
+      const content = lines.slice(1).join("\n");
+
+      if (!path) {
+        msg.textContent = "буфер содержит @file без пути";
+        return;
+      }
+      if (!content.trim()) {
+        msg.textContent = "буфер содержит @file без содержимого — нечего отправлять";
+        return;
+      }
+      enterFileMode(path, content);
       return;
     }
-    const line = text.split("\n").map((s) => s.trim())
-      .find((s) => /^@[a-z0-9_]+\s/i.test(s)) || text.trim();
+
+    // Не @file: если были в file-режиме — выходим и заполняем как команду.
+    if (filePathHidden) exitFileMode();
+    const line = trimmed.split("\n").map((s) => s.trim())
+      .find((s) => /^@[a-z0-9_]+\s/i.test(s)) || trimmed;
     $("#command-input").value = line;
+    autoGrow($("#command-input"));
     msg.textContent = "команда из буфера — «Выполнить»";
   } catch (e) {
     msg.textContent = "буфер недоступен: " + e.message + " (кликни по странице и повтори)";
   }
 };
 
+$("#file-clear").onclick = () => exitFileMode("файл отменён");
+
 // ---------- BYPASS ----------
+// v30: три кнопки — Отмена / Включить / Выключить.
+// Раньше «Активировать» и «Выключить» были взаимоисключающими (одна скрывалась,
+// когда показывалась другая), из-за чего нельзя было переключить soft↔full
+// без предварительного отключения. Теперь:
+//  - «Отмена» — всегда видна, закрывает модалку ничего не меняя;
+//  - «Включить BYPASS» — всегда видна, применяет текущий выбор radio/checkbox
+//    (в т.ч. повторно — для перехода soft→full / full→soft);
+//  - «Выключить BYPASS» — видна только когда BYPASS активен.
 function showBypassModal(cur) {
   const ov = $("#bypass-overlay");
   ov.classList.remove("hidden");
   ov.style.display = "flex";
-  const active = cur && cur.active;
-  $("#btn-bypass-off").classList.toggle("hidden", !active);
-  $("#btn-bypass-on").classList.toggle("hidden", !!active);
+  const active = !!(cur && cur.active);
+
+  // предзаполнение элементов текущим состоянием
   if (active) {
     const lvl = document.querySelector(`input[name="bypass-level"][value="${cur.level}"]`);
     if (lvl) lvl.checked = true;
@@ -461,6 +559,12 @@ function showBypassModal(cur) {
     if (soft) soft.checked = true;
     $("#bypass-prod").checked = false;
   }
+  // radio full → показать чекбокс prod
+  $("#full-prod-row").classList.toggle("hidden",
+      document.querySelector('input[name="bypass-level"]:checked').value !== "full");
+
+  // «Выключить BYPASS» — только при активном режиме
+  $("#btn-bypass-off").classList.toggle("hidden", !active);
 }
 
 function hideBypassModal() {
@@ -471,10 +575,20 @@ function hideBypassModal() {
 
 $("#btn-bypass").onclick = () => showBypassModal(window._bypassState);
 $("#btn-bypass-cancel").onclick = hideBypassModal;
+
+// v30: «Включить BYPASS» — применяет текущий выбор. Если BYPASS уже активен
+// с другим уровнем, сервер перезапишет состояние (bypass.on() сбрасывает
+// counter и started, ставит новый level/prod_ok).
 $("#btn-bypass-on").onclick = async () => {
   const level = document.querySelector('input[name="bypass-level"]:checked').value;
   const prodOk = $("#bypass-prod").checked;
-  if (level === "full" && !confirm("FULL: полная автономия, включая destructive и prod-цели.\nАктивировать?")) return;
+  if (level === "full" && !prodOk) {
+    // FULL без prod_ok — работаем, но подтверждаем намерение: модель может
+    // быть на prod-целях — отказываемся в диалоге, если не отмечен prod
+    if (!confirm("FULL без prod_ok: destructive на prod-целях всё равно потребует пин.\nПродолжить?")) return;
+  } else if (level === "full" && prodOk) {
+    if (!confirm("FULL + prod_ok: полная автономия, включая destructive и prod-цели.\nАктивировать?")) return;
+  }
   const r = await api("POST", "/api/bypass/on", { level, prod_ok: prodOk });
   if (r.ok) { hideBypassModal(); pollState(); }
 };
@@ -485,6 +599,7 @@ $("#btn-bypass-off").onclick = async () => {
   pollState();
 };
 
+// radio full ↔ soft: показать/скрыть prod-чекбокс
 document.querySelectorAll('input[name="bypass-level"]').forEach((r) => {
   r.onchange = () => {
     $("#full-prod-row").classList.toggle("hidden", r.value !== "full");

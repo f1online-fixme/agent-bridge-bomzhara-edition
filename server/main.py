@@ -195,7 +195,7 @@ def api_stats_reset(_: None = Depends(require_token)):
 # ---------- BYPASS (этап B1) ----------
 class BypassState:
     """Режим BYPASS: команды без подтверждений.
-    soft — всё авто, отчёты ждут Enter оператора (destructive/prod — пин).
+    soft — всё авто, отчёты ждут Enter оператора (destructive/prod — карточка без пина).
     full — полная автономия: авто-отправка отчётов в чат.
     counter — только для отображения оператору. НИЧЕГО не останавливает."""
     def __init__(self):
@@ -369,15 +369,19 @@ def _create_file_approval(path: str, content: str, source: str | None = None):
         raise _FileValidationError(f"путь указывает на существующий каталог: {p}")
     existed = Path(p).exists()
     sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    bp = app.state.bypass
+    bypass_soft = bp.active and bp.level == "soft"
     ap = app.state.approvals.add(
         raw=f"@file {p}", item=None, kind="file",
         rewritten_masked=(f"{p}\n{len(content)} символов · sha256 {sha[:12]}…\n"
                           + ("ПЕРЕЗАПИСЬ — бэкап будет создан" if existed else "новый файл")),
+        bypass_soft=bypass_soft,
     )
     ap.content = content
     ap.meta = {"path": p, "existed": existed, "sha256": sha}
     app.state.history.add({"raw": f"@file {p}", "target": "local",
-                           "state": "awaiting", "action": "confirm_id"})
+                           "state": "awaiting", "action": "confirm_id",
+                           "tier": "file"})
     journal_event = {"event": "approval_created", "approval_id": ap.id,
                      "kind": "file", "raw": f"@file {p}", "target": "local",
                      "tier": "write", "action": "confirm_id"}
@@ -499,7 +503,8 @@ async def _execute(app, raw: str, item, approved: bool, wait_seconds: int = 0):
     view = rec_view(runner.records[exec_id], vault)
     app.state.stats.record(raw, view["exit_code"])
     app.state.history.add({"raw": raw, "target": item.target_name,
-                           "state": view["state"], "exit_code": view["exit_code"]})
+                           "state": view["state"], "exit_code": view["exit_code"],
+                           "tier": item.tier})
     return view
 
 
@@ -550,21 +555,27 @@ def api_plan(req: ExecRequest, _: None = Depends(require_token)):
 @app.post("/api/exec")
 async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
     """auto → исполнение; confirm/confirm_id → карточка; @all → карточка серии.
-    BYPASS: все тир-барьеры снимаются (destructive/prod — по уровню)."""
+    BYPASS: все тир-барьеры снимаются (destructive/prod — по уровню).
+    soft: destructive/prod всё ещё дают карточку, но без пина."""
     if app.state.paused:
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     raw = _raw_of(req)
     plan = _plan_or_422(app, raw)
+
+    bp = app.state.bypass
+    bypass_soft = bp.active and bp.level == "soft"
 
     if len(plan.items) != 1:
         if not plan.selector.startswith("all"):
             raise HTTPException(422, "multi-target без @all-селектора не поддерживается")
         ap = app.state.approvals.add(raw, item=None, kind="all",
                                      rewritten_masked=f"{len(plan.items)} целей: " +
-                                     ", ".join("@" + i.target_name for i in plan.items))
+                                     ", ".join("@" + i.target_name for i in plan.items),
+                                     bypass_soft=bypass_soft)
         ap.meta["plan"] = plan
         app.state.history.add({"raw": raw, "target": ", ".join("@" + i.target_name for i in plan.items),
-                               "state": "awaiting", "action": "series"})
+                               "state": "awaiting", "action": "series",
+                               "tier": "multi"})
         app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
                                   "raw": raw, "kind": "all",
                                   "targets": [i.target_name for i in plan.items],
@@ -575,9 +586,10 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
     item = plan.items[0]
 
     if item.action != "auto" and not _bypass_allows(item):
-        ap = app.state.approvals.add(raw, item)
+        ap = app.state.approvals.add(raw, item, bypass_soft=bypass_soft)
         app.state.history.add({"raw": raw, "target": item.target_name,
-                               "state": "awaiting", "action": item.action})
+                               "state": "awaiting", "action": item.action,
+                               "tier": item.tier})
         app.state.journal.append({
             "event": "approval_created", "approval_id": ap.id, "raw": raw,
             "target": item.target_name, "tier": item.tier, "action": item.action})
@@ -621,7 +633,8 @@ class AllQueue:
                 view = rec_view(rec, vault)
                 app.state.stats.record(plan.raw, view["exit_code"])
                 app.state.history.add({"raw": plan.raw, "target": item.target_name,
-                                       "state": view["state"], "exit_code": view["exit_code"]})
+                                       "state": view["state"], "exit_code": view["exit_code"],
+                                       "tier": item.tier})
                 results.append({"target": item.target_name, "state": view["state"],
                                 "exit_code": view["exit_code"],
                                 "tail": _chat_tail(view["output_tail"])})
@@ -634,14 +647,16 @@ app.state.all_queue = AllQueue()
 
 @app.post("/api/approve")
 async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
-    """Пин-подтверждение. Идемпотентно: повторный вызов не теряет и не дублирует."""
+    """Пин-подтверждение. Идемпотентно: повторный вызов не теряет и не дублирует.
+    bypass_soft: карточка создана при активном soft-режиме — пин не требуется,
+    единственный барьер кнопка «Выполнить»."""
     if app.state.paused:
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     ap = app.state.approvals.pop(req.id)     # атомарный захват карточки
     if not ap:
         app.state.journal.append({"event": "approve_miss", "approval_id": req.id})
         return {"status": "already_done", "approval_id": req.id}
-    if ap.action == "confirm_id":
+    if ap.action == "confirm_id" and not ap.bypass_soft:
         typed = (req.typed or "").strip().lower()
         if not typed or not hmac.compare_digest(typed, ap.code):
             app.state.approvals.add_back(ap)   # вернуть — пин неверный, карточку не теряем
@@ -665,7 +680,8 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
         app.state.bus.publish("file_done", path=str(dest), backup=res["backup"],
                               bytes=res["bytes"], sha256=ap.meta.get("sha256"))
         app.state.history.add({"raw": f"@file {ap.meta['path']}", "target": "local",
-                               "state": "written", "exit_code": 0})
+                               "state": "written", "exit_code": 0,
+                               "tier": "file"})
         app.state.journal.append({"event": "file_written", "approval_id": ap.id,
                                   "path": str(dest), "backup": res["backup"],
                                   "bytes": res["bytes"]})
@@ -675,7 +691,8 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
     if ap.kind == "all":
         plan = ap.meta.get("plan")
         app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
-                                  "raw": ap.raw, "kind": "all"})
+                                  "raw": ap.raw, "kind": "all",
+                                  "bypass_soft": ap.bypass_soft})
         results = await app.state.all_queue.run(plan, approved=True,
                                                 wait_seconds=req.wait_seconds or 60)
         return {"status": "all_done", "results": results}
@@ -691,7 +708,8 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
         raise HTTPException(503, "shell-сессия мертва — нужен перезапуск сервера")
 
     app.state.journal.append({"event": "approval_approved", "approval_id": ap.id,
-                              "raw": ap.raw, "edited": ap.edited})
+                              "raw": ap.raw, "edited": ap.edited,
+                              "bypass_soft": ap.bypass_soft})
     res = await _execute(app, ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
     _, clean_cmd = parse_raw(ap.raw)
     reply_text = _format_chat_reply(ap.item.target_name, clean_cmd,
@@ -711,7 +729,8 @@ def api_reject(req: RejectRequest, _: None = Depends(require_token)):
         raise HTTPException(404, "unknown approval")
     app.state.history.add({"raw": ap.raw,
                            "target": ap.item.target_name if ap.item else "local",
-                           "state": "rejected"})
+                           "state": "rejected",
+                           "tier": ap.item.tier if ap.item else "unknown"})
     app.state.bus.publish("rejected", approval_id=ap.id, raw=ap.raw,
                           adapter=ap.meta.get("adapter"))
     app.state.journal.append({"event": "approval_rejected", "approval_id": ap.id, "raw": ap.raw})
@@ -1001,10 +1020,12 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 
     # без bypass и не-auto → карточка (адресуется адаптеру-отправителю)
-    ap = app.state.approvals.add(raw, item)
+    bypass_soft = bp.active and bp.level == "soft"
+    ap = app.state.approvals.add(raw, item, bypass_soft=bypass_soft)
     ap.meta["adapter"] = req.adapter
     app.state.history.add({"raw": raw, "target": item.target_name,
-                           "state": "awaiting", "action": item.action})
+                           "state": "awaiting", "action": item.action,
+                           "tier": item.tier})
     app.state.journal.append({"event": "approval_created", "approval_id": ap.id,
                               "raw": raw, "target": item.target_name,
                               "tier": item.tier, "action": item.action,

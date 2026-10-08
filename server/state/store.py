@@ -5,6 +5,11 @@ code — 2 десятичные цифры, крупно на карточке; 
 на карточку перед подтверждением, а не быть криптографическим барьером:
 эндпоинт и так требует валидный bridge-токен, без которого до пина всё равно
 не достучаться. kind: "cmd" | "file" (у file — meta+content в памяти).
+
+bypass_soft: карточка создана при активном BYPASS soft — оператор уже принял
+риск, включая режим. Пин для неё не запрашивается, единственный барьер —
+кнопка «Выполнить». Флаг фиксируется в момент создания карточки и не
+меняется задним числом.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ class Pending:
     edited: bool = False
     meta: dict = field(default_factory=dict)
     content: str | None = None      # только для kind="file", в памяти до решения
+    bypass_soft: bool = False       # карточка создана при активном bypass soft —
+                                    # пин не требуется, только кнопка «Выполнить»
 
 
 class ApprovalStore:
@@ -40,7 +47,8 @@ class ApprovalStore:
         self._pending: dict[str, Pending] = {}
 
     def add(self, raw: str, item=None, kind: str = "cmd",
-            rewritten_masked: str | None = None) -> Pending:
+            rewritten_masked: str | None = None,
+            bypass_soft: bool = False) -> Pending:
         p = Pending(
             id=f"apr_{uuid.uuid4().hex[:10]}",
             code=f"{secrets.randbelow(100):02d}",            
@@ -52,6 +60,7 @@ class ApprovalStore:
             action=item.action if item else "confirm_id",
             rule=item.rule if item else f"kind:{kind}",
             kind=kind,
+            bypass_soft=bypass_soft,
         )
         with self._lock:
             self._pending[p.id] = p
@@ -98,4 +107,5 @@ class ApprovalStore:
                 "tier": p.tier, "action": p.action, "rule": p.rule,
                 "kind": p.kind,
                 "created": p.created, "edited": p.edited,
+                "bypass_soft": p.bypass_soft,
             } for p in items]
