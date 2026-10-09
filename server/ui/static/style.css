@@ -129,6 +129,10 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .recent .st.TIMEOUT, .recent .st.INTERRUPTED { color:var(--warn); }
 .recent code { color:#aaa; }
 /* ---------- tier-подкраска команд в Истории ---------- */
+/* read_only — серо-зелёный: команды, исполняемые без подтверждения (auto).
+   reversible/system/destructive — по нарастанию «тревожности».
+   file / multi / unknown — правила нет, остаётся дефолтный #aaa (серо-белый). */
+.recent code.tier-read_only  { color:#a8c9a8; }
 .recent code.tier-reversible { color:#c9b380; }
 .recent code.tier-system     { color:#d09090; }
 .recent code.tier-destructive{ color:#e87878; }
@@ -142,14 +146,8 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .bypass-opt:hover { border-color:var(--accent); }
 .bypass-opt input[type="radio"], .bypass-opt input[type="checkbox"] { margin-right:8px; vertical-align:middle; }
 /* ---------- BYPASS-модалка: 3 кнопки равной ширины ---------- */
-/* flex:1 1 0 — все три тянутся одинаково независимо от длины текста;
-   min-width:0 снимает «жёсткий» минимальный размер содержимого кнопки,
-   иначе «Выключить» упиралось бы в свой intrinsic-размер и не сжималось. */
 .bypass-actions { gap:8px; }
 .bypass-actions > button { flex: 1 1 0; min-width: 0; }
-/* «Выключить» — зелёная (как .badge.ok): визуально «стоп-режим = возврат
-   к безопасному состоянию». У .danger (красный) для этой кнопки нет смысла:
-   нажатие не опасно, оно выключает BYPASS. */
 #btn-bypass-off {
   background:#1d3a1f;
   color:var(--ok);

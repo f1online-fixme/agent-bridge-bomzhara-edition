@@ -17,7 +17,7 @@ async function ensureToken() {
 }
 ensureToken();
 
-// ---- единый SW-поллер: забирает события и раздаёт ВСЕМ вкладкам ----
+// ---- единый SW-поллер: забирает события и раздаёт ВКЛАДКАМ ----
 let swLastEventId = 0;
 
 // ---- SW-поллер: свой курсор на вкладку, события не теряются ----
@@ -63,12 +63,18 @@ async function swPollOnce() {
         if (!aname || !adapterEnabled[aname]) continue;   // выключенный адаптер — skip
         const cur = tabCursors[t.id] ?? 0;
         const pending = d.events.filter(e => e.id > cur);
-        if (pending.length) {
-          tabCursors[t.id] = pending[pending.length - 1].id;
-          for (const ev of pending) {
-            chrome.tabs.sendMessage(t.id, { type: "busEvent", event: ev }).catch(() => {});
-          }
+        if (!pending.length) continue;
+        // v15: событие с явным adapter адресуется ТОЛЬКО этому адаптеру.
+        // Событие без adapter (bypass_on/off, killed, ...) — broadcast всем
+        // включённым вкладкам. Это гарантирует, что exec_done с adapter=qwen
+        // не попадёт в композер deepseek, даже если тот content активен.
+        for (const ev of pending) {
+          if (ev.adapter && ev.adapter !== aname) continue;
+          chrome.tabs.sendMessage(t.id, { type: "busEvent", event: ev }).catch(() => {});
         }
+        // Курсор двигаем по ВСЕЙ пачке, включая чужие события: иначе при
+        // следующем поллинге они снова прилетят и снова будут отфильтрованы.
+        tabCursors[t.id] = pending[pending.length - 1].id;
       }
     }
   } catch {}
@@ -95,6 +101,30 @@ setInterval(async () => {
   } catch {}
 }, 60000);
 
+// ---- реакция на смену включённых адаптеров в popup ----
+// Снятие галочки ad_deepseek (и т.п.) немедленно сбрасывает таб-курсор
+// этой вкладки, чтобы при возврате галочки вкладка не получила весь
+// накопленный хвост событий. Реакция самих content.js на storage.onChanged
+// реализована в content.js (см. там) — здесь только гигиена курсоров.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  const keys = ["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"];
+  if (!keys.some((k) => k in changes)) return;
+  (async () => {
+    const tabs = await chrome.tabs.query({ url: [
+      "https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*",
+      "https://gemini.google.com/*", "https://chat.deepseek.com/*"
+    ]});
+    for (const t of tabs) delete tabCursors[t.id];
+    console.log("[bg] adapters changed — tab cursors reset");
+  })();
+});
+
+// ---- сообщение от popup: «я применил настройки, разбуди content.js» ----
+// Popup после chrome.storage.local.set посылает всем content-скриптам
+// {type:"settingsApplied"} — content.js перечитывает состояние адаптера
+// из storage и включает/выключает себя. Это страховка от случаев, когда
+// storage.onChanged по какой-то причине не доставляется (SW спал, гонка).
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // токен для content
   if (msg.type === "getToken") {
@@ -139,7 +169,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!/^@[a-z0-9_]+\s/i.test(raw) && target_device) {
           raw = "@" + target_device + " " + raw;
         }
-        const payload = { ...msg.payload, raw };		
+        const payload = { ...msg.payload, raw };
         const r = await fetch(BRIDGE + endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Bridge-Token": bridge_token },

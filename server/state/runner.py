@@ -7,6 +7,10 @@ RUNNING → TIMEOUT | INTERRUPTED
 Чтение вывода — ТОЛЬКО через session.capture (append-only поток).
 Экран pyte — для глаз (/api/screen), логике не нужен.
 Секреты: всё, что пишется в журнал, проходит через mask_fn.
+
+v0.4.3: output_tail обновляется на каждом тике _watch (rate-limit ~1с),
+чтобы pending-ответы (jobs status/wait, формат незавершённой команды)
+показывали актуальный хвост потока, а не «(нет вывода)» до завершения.
 """
 from __future__ import annotations
 import threading
@@ -31,6 +35,9 @@ class ExecRecord:
     prompt_hint: str | None = None
     created: float = field(default_factory=time.time)
     finished: float | None = None
+    # v0.4.3: метка последнего обновления output_tail — rate-limit ~1с,
+    # чтобы не гонять clean_output на каждом тике 0.15с.
+    _last_tail_at: float = field(default=0.0, repr=False)
 
 
 class ExecRunner:
@@ -127,6 +134,23 @@ class ExecRunner:
                 if time.monotonic() > deadline:
                     self._finish(rec, "TIMEOUT", tail_n)
                     return
+
+                # v0.4.3: обновляем output_tail на каждом тике, но не чаще раза
+                # в секунду. Иначе pending-ответы (jobs status/wait) и формат
+                # незавершённой команды показывали бы «(нет вывода)», хотя
+                # вывод уже есть — он просто не был скопирован из потока.
+                now = time.monotonic()
+                if now - rec._last_tail_at >= 1.0:
+                    try:
+                        lines = clean_output(piece, rec.command, rec.nonce)
+                        if lines:
+                            rec.output_tail = self.mask_fn(
+                                mask_markers("\n".join(lines[-tail_n:])))
+                    except Exception as e:
+                        # не валим watcher из-за проблем форматирования —
+                        # следующая итерация попробует снова
+                        print(f"[bridge] _watch tail update: {e!r}")
+                    rec._last_tail_at = now
 
                 if self.session.quiet_seconds() >= t["quiet_timeout"]:
                     guess = guess_prompt(piece[-240:])

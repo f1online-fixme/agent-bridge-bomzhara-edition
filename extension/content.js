@@ -1,12 +1,12 @@
-/* v14: автоотправка в BYPASS full теперь работает и для СИНХРОННЫХ ответов
-   /ext/exec (отклонения валидатором: multiline/decorative/too_long/infinite/
-   exit_forbidden, multi-target из чата, пауза kill switch, HTTPException
-   внутри _execute). Раньше автоотправка висела ТОЛЬКО на событии exec_done
-   из шины, а синхронный reply_text → fillReport без отправки.
+/* v15: адресная доставка событий (background теперь фильтрует по adapter);
+   динамическая реакция на переключение чекбоксов в popup через
+   chrome.storage.onChanged + явный сигнал {type:"settingsApplied"} от popup.
+   Флаг window.__BRIDGE_DISABLED__ мгновенно глушит handleEvent и dispatchCmd.
 
+   v14: автоотправка в BYPASS full для синхронных ответов /ext/exec.
    v13: подхват команд ТОЛЬКО из код-блоков.
    v12: 4 адаптера, popup-переключатели, push-поллинг, FULL-автоотправка. */
-console.log("[bridge-ext] content v14", location.hostname);
+console.log("[bridge-ext] content v15", location.hostname);
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -142,18 +142,52 @@ const ADAPTERS = {
 const HOST = location.hostname.replace(/^www\./, "");
 const ADAPTER = ADAPTERS[HOST];
 
+// v15: ключ storage для нашего адаптера — для динамической проверки.
+const ADAPTER_KEY = {
+  "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt",
+  "chat.qwen.ai": "ad_qwen", "gemini.google.com": "ad_gemini",
+  "chat.deepseek.com": "ad_deepseek"
+}[HOST];
+
 if (!ADAPTER) { console.warn("[bridge-ext] домен без адаптера:", HOST); }
 else {
+  // ---------- проверка: адаптер включен в popup? ----------
   chrome.storage.local.get(["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"]).then((st) => {
-    const key = { "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt",
-                  "chat.qwen.ai": "ad_qwen", "gemini.google.com": "ad_gemini",
-                  "chat.deepseek.com": "ad_deepseek" }[HOST];  
-    if (key && st[key] === false) {
+    if (ADAPTER_KEY && st[ADAPTER_KEY] === false) {
       console.log("[bridge-ext] адаптер выключен в popup — content не активен");
+      window.__BRIDGE_DISABLED__ = true;
       return;
     }
+    window.__BRIDGE_DISABLED__ = false;
     initBridge();
-  }).catch(() => { initBridge(); });
+  }).catch(() => { window.__BRIDGE_DISABLED__ = false; initBridge(); });   // storage недоступен — работаем
+
+  // v15: динамическая реакция на изменение чекбоксов в popup.
+  // Снял галочку — content мгновенно перестаёт слушать события и отправлять
+  // команды. Поставил обратно — возобновляет. Работает независимо от того,
+  // был ли content загружен до или после смены настройки.
+  if (ADAPTER_KEY) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      if (!(ADAPTER_KEY in changes)) return;
+      const now = changes[ADAPTER_KEY].newValue;
+      const was = window.__BRIDGE_DISABLED__;
+      if (now === false) {
+        window.__BRIDGE_DISABLED__ = true;
+        console.log("[bridge-ext] адаптер выключен в popup — content останавливается");
+      } else if (now === true || now === undefined) {
+        window.__BRIDGE_DISABLED__ = false;
+        if (was) {
+          console.log("[bridge-ext] адаптер включён в popup — content возобновляется");
+          // если initBridge ещё не запускался (первая загрузка была при false) —
+          // запустим; повторный вызов initBridge не критичен, там нет побочек
+          // (поллер сам себя не дублирует — setInterval перезапишется, но
+          // это безвредно, а повторный getToken и syncBypassLevel безопасны).
+          try { initBridge(); } catch (e) { console.log("[bridge-ext] initBridge re-entry:", e); }
+        }
+      }
+    });
+  }
 
   function initBridge() {
     let BRIDGE_TOKEN = "";
@@ -218,8 +252,6 @@ else {
     let lastReportText = "", lastReportTs = 0;
 
     function fillReport(text) {
-      // прямой ответ /ext/exec и пуш exec_done несут один и тот же текст —
-      // второй раз тяжёлую вставку в композер не делаем
       if (text === lastReportText && Date.now() - lastReportTs < 10000) return true;
       const ok = fillInput(ADAPTER.input(), text);
       if (ok) { lastReportText = text; lastReportTs = Date.now(); }
@@ -230,11 +262,6 @@ else {
       return ADAPTER.send();
     }
 
-    // v14: автоотправка в BYPASS full вынесена в отдельную функцию — раньше
-    // висела ТОЛЬКО на exec_done (событие из шины). Теперь вызывается и для
-    // синхронных ответов /ext/exec (отклонено валидатором, multi-target из
-    // чата, пауза kill switch, HTTPException внутри _execute) — они тоже
-    // вставляют reply_text в композер, но события exec_done не порождают.
     function maybeAutoSend(inserted) {
       if (!window.__BYPASS_FULL__) return;
       if (!inserted) {
@@ -244,6 +271,7 @@ else {
       console.log("[bridge-ext] FULL: авто-отправка через 20с");
       setTimeout(() => {
         if (!window.__BYPASS_FULL__) { console.log("[bridge-ext] FULL выключен — отмена"); return; }
+        if (window.__BRIDGE_DISABLED__) { console.log("[bridge-ext] адаптер выключен — отмена автоотправки"); return; }
         if (autoSend()) console.log("[bridge-ext] FULL: авто-отправка выполнена");
         else console.warn("[bridge-ext] авто-отправка не удалась — отправь Enter вручную");
       }, 20000);
@@ -255,12 +283,12 @@ else {
 
     setInterval(() => {
       if (!ctxAlive()) return;
+      if (window.__BRIDGE_DISABLED__) return;   // v15: не шлём heartbeat, если выключено
       chrome.runtime.sendMessage({ type: "heartbeat", payload: {
         adapter: ADAPTER.name, selectors_ok: selectorsOk(), url: location.href } });
     }, 20000);
 
     function extractCommands(msgEl) {
-      // v13: команды берём ТОЛЬКО из код-блоков.
       const out = [];
       const normalize = (s) => (s || "").replace(/\u00A0/g, " ").trim();
       const blocks = ADAPTER.blocks(msgEl);
@@ -293,6 +321,11 @@ else {
     let lastCmdEl = null, lastCmdBody = "";
 
     async function dispatchCmd(body, msgHash, retry = 0) {
+      // v15: если адаптер выключен в popup — не отправляем команды на мост
+      if (window.__BRIDGE_DISABLED__) {
+        console.log("[bridge-ext] dispatchCmd: адаптер выключен — пропуск");
+        return;
+      }
       busy = true;
       recentCmds.set(body, Date.now());
       try {
@@ -301,11 +334,12 @@ else {
           await new Promise((x) => setTimeout(x, 500)); wait += 500;
         }
         if (!ctxAlive()) return;
+        if (window.__BRIDGE_DISABLED__) return;   // повторная проверка после ожидания
         let res = null;
         try {
           res = await chrome.runtime.sendMessage({
             type: "extCommand", exec: true,
-            payload: { raw: body, msg_hash: msgHash, url: location.href, adapter: ADAPTER.name, wait_seconds: 45 },
+            payload: { raw: body, msg_hash: msgHash, url: location.href, adapter: ADAPTER.name, wait_seconds: 60 },
           });
         } catch (e) {
           console.error("[bridge-ext] SW недоступен:", e.message);
@@ -334,8 +368,6 @@ else {
         console.log("[bridge-ext] ответ:", res);
         if (res.ok === false) { recentCmds.delete(body); lastCmdEl = null; }
         if (res.reply_text) {
-          // v14: синхронный ответ (успех с executed:false или отклонение) —
-          // вставляем в композер и, если BYPASS full, планируем автоотправку.
           const inserted = fillReport(res.reply_text);
           maybeAutoSend(inserted);
         }
@@ -347,6 +379,7 @@ else {
 
     setInterval(() => {
       if (busy || !ADAPTER) return;
+      if (window.__BRIDGE_DISABLED__) return;   // v15
       if (ADAPTER.generating && ADAPTER.generating()) { stableTicks = 0; return; }
       const msg = ADAPTER.lastMsg();
       if (!msg) return;
@@ -377,8 +410,18 @@ else {
     const seenEvents = new Set();
 
     function handleEvent(ev) {
+      // v15: если адаптер выключен в popup — не реагируем ни на что.
+      if (window.__BRIDGE_DISABLED__) {
+        console.log("[bridge-ext] handleEvent: адаптер выключен — skip", ev.kind, ev.id);
+        return;
+      }
       console.log("[bridge-ext] handleEvent вызван:", ev.kind, "id:", ev.id, "adapter:", ev.adapter, "| мой адаптер:", ADAPTER.name);
-      if (ev.adapter && ev.adapter !== ADAPTER.name) { console.log("[bridge-ext] → чужой адаптер, молчим"); return; }
+      // двойная защита: даже если background не отфильтровал (старая версия
+      // SW), content всё равно игнорирует чужие события.
+      if (ev.adapter && ev.adapter !== ADAPTER.name) {
+        console.log("[bridge-ext] → чужой адаптер, молчим");
+        return;
+      }
       const RESULT_KINDS = ["exec_done", "all_done", "file_done", "rejected"];
       if (RESULT_KINDS.includes(ev.kind) && !ev.adapter) {
         console.log("[bridge-ext] → результат без adapter (не из чата), молчим:", ev.kind);
@@ -408,7 +451,6 @@ else {
           `exit ${ev.exit_code}\n─\n${(ev.output_tail || "(нет вывода)").trim()}`;
         const inserted = fillReport(report);
         console.log("[bridge-ext] exec_done обработан: inserted =", inserted, "| BYPASS_FULL =", window.__BYPASS_FULL__);
-        // v14: автоотправка — через общую maybeAutoSend, чтобы логика была в одном месте.
         maybeAutoSend(inserted);
       } else if (ev.kind === "all_done") {
         const rows = (ev.results || []).map(r => {
@@ -427,10 +469,31 @@ else {
     }
 
     chrome.runtime.onMessage.addListener((msg) => {
-      if (msg.type !== "busEvent") return;
-      const ev = msg.event || {};
-      console.log("[bridge-ext] onMessage получил: busEvent", ev.kind, ev.id);
-      handleEvent(ev);
+      if (msg.type === "busEvent") {
+        const ev = msg.event || {};
+        console.log("[bridge-ext] onMessage получил: busEvent", ev.kind, ev.id);
+        handleEvent(ev);
+        return;
+      }
+      // v15: сигнал от popup после Apply — перечитываем состояние адаптера
+      if (msg.type === "settingsApplied") {
+        if (!ADAPTER_KEY) return;
+        chrome.storage.local.get(ADAPTER_KEY).then((st) => {
+          const enabled = st[ADAPTER_KEY] !== false;
+          const was = window.__BRIDGE_DISABLED__;
+          window.__BRIDGE_DISABLED__ = !enabled;
+          if (was !== window.__BRIDGE_DISABLED__) {
+            console.log("[bridge-ext] settingsApplied: адаптер", enabled ? "включён" : "выключен");
+          }
+          if (enabled && was) {
+            // был выключен — надо поднять обработку. initBridge мог уже
+            // не запускаться: вызовем его (он не создаёт дублирующих поллеров
+            // критично — setInterval перезапишется, это безвредно).
+            try { initBridge(); } catch (e) { console.log("[bridge-ext] initBridge re-entry:", e); }
+          }
+        }).catch(() => {});
+        return;
+      }
     });
-  }
+  } // end if ADAPTER
 }

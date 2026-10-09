@@ -44,6 +44,24 @@ async function loadAll() {
   checkServer();   // проверка статуса при каждом открытии popup
 }
 
+// v15: после Apply — послать всем content-скриптам сигнал «перечитай себя».
+// Это страховка от гонки, когда storage.onChanged в content.js по какой-то
+// причине не доставлен (например, вкладка была в фоне, SW спал). Функция
+// best-effort: если вкладки нет — она просто получит 0 получателей.
+async function broadcastSettingsApplied() {
+  try {
+    const tabs = await chrome.tabs.query({
+      url: ["https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*",
+            "https://gemini.google.com/*", "https://chat.deepseek.com/*"],
+    });
+    for (const t of tabs) {
+      chrome.tabs.sendMessage(t.id, { type: "settingsApplied" }).catch(() => {});
+    }
+  } catch (e) {
+    console.log("[popup] broadcastSettingsApplied:", e.message);
+  }
+}
+
 // единая точка сохранения: токен + устройство + адаптеры — одним кликом
 document.getElementById("s").onclick = async () => {
   const v = document.getElementById("t").value.trim();
@@ -60,6 +78,7 @@ document.getElementById("s").onclick = async () => {
   });
   st.textContent = "OK";
   setTimeout(() => { st.textContent = ""; }, 2000);
+  await broadcastSettingsApplied();   // v15: разбудить content-скрипты
   checkServer();   // обновить статус после сохранения
 };
 
