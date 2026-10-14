@@ -1,12 +1,14 @@
-/* v15: адресная доставка событий (background теперь фильтрует по adapter);
-   динамическая реакция на переключение чекбоксов в popup через
-   chrome.storage.onChanged + явный сигнал {type:"settingsApplied"} от popup.
-   Флаг window.__BRIDGE_DISABLED__ мгновенно глушит handleEvent и dispatchCmd.
+/* v16: фильтр декоративных символов в extractCommands теперь проверяет
+   только символы ВНЕ кавычек. Раньше `→` внутри формат-строки PowerShell
+   ("{0} → {1}") отбрасывал всю команду — но в кавычках это ДАННЫЕ, а не декор.
+   Плюс диагностические логи при отбрасывании блоков.
 
+   v15: адресная доставка событий (background фильтрует по adapter);
+        динамическая реакция на переключение чекбоксов в popup.
    v14: автоотправка в BYPASS full для синхронных ответов /ext/exec.
    v13: подхват команд ТОЛЬКО из код-блоков.
    v12: 4 адаптера, popup-переключатели, push-поллинг, FULL-автоотправка. */
-console.log("[bridge-ext] content v15", location.hostname);
+console.log("[bridge-ext] content v16", location.hostname);
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -17,6 +19,8 @@ const ADAPTERS = {
       const legacy = [...el.querySelectorAll("code")]
         .filter((c) => !c.classList.contains("codespan"))
         .map((c) => (c.textContent || "").trim());
+      // текущий рендер блоков кода на z.ai — CodeMirror, без единого <code>;
+      // текст строки собирается из подсвеченных <span> через textContent
       const codemirror = [...el.querySelectorAll(".cm-content")]
         .map((content) => [...content.querySelectorAll(".cm-line")]
           .map((ln) => ln.textContent || "")
@@ -160,12 +164,9 @@ else {
     }
     window.__BRIDGE_DISABLED__ = false;
     initBridge();
-  }).catch(() => { window.__BRIDGE_DISABLED__ = false; initBridge(); });   // storage недоступен — работаем
+  }).catch(() => { window.__BRIDGE_DISABLED__ = false; initBridge(); });
 
   // v15: динамическая реакция на изменение чекбоксов в popup.
-  // Снял галочку — content мгновенно перестаёт слушать события и отправлять
-  // команды. Поставил обратно — возобновляет. Работает независимо от того,
-  // был ли content загружен до или после смены настройки.
   if (ADAPTER_KEY) {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;
@@ -179,10 +180,6 @@ else {
         window.__BRIDGE_DISABLED__ = false;
         if (was) {
           console.log("[bridge-ext] адаптер включён в popup — content возобновляется");
-          // если initBridge ещё не запускался (первая загрузка была при false) —
-          // запустим; повторный вызов initBridge не критичен, там нет побочек
-          // (поллер сам себя не дублирует — setInterval перезапишется, но
-          // это безвредно, а повторный getToken и syncBypassLevel безопасны).
           try { initBridge(); } catch (e) { console.log("[bridge-ext] initBridge re-entry:", e); }
         }
       }
@@ -283,10 +280,28 @@ else {
 
     setInterval(() => {
       if (!ctxAlive()) return;
-      if (window.__BRIDGE_DISABLED__) return;   // v15: не шлём heartbeat, если выключено
+      if (window.__BRIDGE_DISABLED__) return;
       chrome.runtime.sendMessage({ type: "heartbeat", payload: {
         adapter: ADAPTER.name, selectors_ok: selectorsOk(), url: location.href } });
     }, 20000);
+
+    // v16: декоративные символы считаем «декором» только ВНЕ кавычек.
+    // Внутри '...' и "..." — это данные (например, "{0} → {1}" в -f
+    // формат-строке PowerShell). Раньше простой regex /[→←✓✗⚠]/ резал
+    // такие команды целиком, и они не доходили до моста.
+    function hasDecorativeOutsideQuotes(s) {
+      let q = null;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (q) {
+          if (ch === q) q = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { q = ch; continue; }
+        if (/[→←✓✗⚠]/.test(ch)) return true;
+      }
+      return false;
+    }
 
     function extractCommands(msgEl) {
       const out = [];
@@ -296,11 +311,26 @@ else {
       for (const b of blocks) {
         const body = normalize(b);
         if (!body) continue;
-        if (body.startsWith("@file ")) continue;
-        if (/^@[a-z0-9_]+\(/i.test(body)) continue;
-        if (/[→←✓✗⚠]/.test(body)) continue;
-        if (/;\s*$/.test(body)) continue;
-        if (body.length > 8000) continue;
+        if (body.startsWith("@file ")) {
+          console.log("[bridge-ext] блок отброшен: @file-канал (только панель)");
+          continue;
+        }
+        if (/^@[a-z0-9_]+\(/i.test(body)) {
+          console.log("[bridge-ext] блок отброшен: декоратор @name(...)");
+          continue;
+        }
+        if (hasDecorativeOutsideQuotes(body)) {
+          console.log("[bridge-ext] блок отброшен: декоративные символы → ← ✓ ✗ ⚠ вне кавычек");
+          continue;
+        }
+        if (/;\s*$/.test(body)) {
+          console.log("[bridge-ext] блок отброшен: заканчивается на ';' (похоже на пояснение)");
+          continue;
+        }
+        if (body.length > 8000) {
+          console.log("[bridge-ext] блок отброшен: > 8000 символов");
+          continue;
+        }
         out.push({ kind: "cmd", body });
       }
 
@@ -321,7 +351,6 @@ else {
     let lastCmdEl = null, lastCmdBody = "";
 
     async function dispatchCmd(body, msgHash, retry = 0) {
-      // v15: если адаптер выключен в popup — не отправляем команды на мост
       if (window.__BRIDGE_DISABLED__) {
         console.log("[bridge-ext] dispatchCmd: адаптер выключен — пропуск");
         return;
@@ -334,7 +363,7 @@ else {
           await new Promise((x) => setTimeout(x, 500)); wait += 500;
         }
         if (!ctxAlive()) return;
-        if (window.__BRIDGE_DISABLED__) return;   // повторная проверка после ожидания
+        if (window.__BRIDGE_DISABLED__) return;
         let res = null;
         try {
           res = await chrome.runtime.sendMessage({
@@ -379,7 +408,7 @@ else {
 
     setInterval(() => {
       if (busy || !ADAPTER) return;
-      if (window.__BRIDGE_DISABLED__) return;   // v15
+      if (window.__BRIDGE_DISABLED__) return;
       if (ADAPTER.generating && ADAPTER.generating()) { stableTicks = 0; return; }
       const msg = ADAPTER.lastMsg();
       if (!msg) return;
@@ -410,14 +439,11 @@ else {
     const seenEvents = new Set();
 
     function handleEvent(ev) {
-      // v15: если адаптер выключен в popup — не реагируем ни на что.
       if (window.__BRIDGE_DISABLED__) {
         console.log("[bridge-ext] handleEvent: адаптер выключен — skip", ev.kind, ev.id);
         return;
       }
       console.log("[bridge-ext] handleEvent вызван:", ev.kind, "id:", ev.id, "adapter:", ev.adapter, "| мой адаптер:", ADAPTER.name);
-      // двойная защита: даже если background не отфильтровал (старая версия
-      // SW), content всё равно игнорирует чужие события.
       if (ev.adapter && ev.adapter !== ADAPTER.name) {
         console.log("[bridge-ext] → чужой адаптер, молчим");
         return;
@@ -475,7 +501,6 @@ else {
         handleEvent(ev);
         return;
       }
-      // v15: сигнал от popup после Apply — перечитываем состояние адаптера
       if (msg.type === "settingsApplied") {
         if (!ADAPTER_KEY) return;
         chrome.storage.local.get(ADAPTER_KEY).then((st) => {
@@ -486,9 +511,6 @@ else {
             console.log("[bridge-ext] settingsApplied: адаптер", enabled ? "включён" : "выключен");
           }
           if (enabled && was) {
-            // был выключен — надо поднять обработку. initBridge мог уже
-            // не запускаться: вызовем его (он не создаёт дублирующих поллеров
-            // критично — setInterval перезапишется, это безвредно).
             try { initBridge(); } catch (e) { console.log("[bridge-ext] initBridge re-entry:", e); }
           }
         }).catch(() => {});
