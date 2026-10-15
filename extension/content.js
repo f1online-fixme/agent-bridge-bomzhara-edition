@@ -1,14 +1,20 @@
-/* v16: фильтр декоративных символов в extractCommands теперь проверяет
-   только символы ВНЕ кавычек. Раньше `→` внутри формат-строки PowerShell
-   ("{0} → {1}") отбрасывал всю команду — но в кавычках это ДАННЫЕ, а не декор.
-   Плюс диагностические логи при отбрасывании блоков.
-
-   v15: адресная доставка событий (background фильтрует по adapter);
-        динамическая реакция на переключение чекбоксов в popup.
+/* v17.2: автоотправка RUNNING восстановлена (убрана ошибочная блокировка).
+   Без неё модель в BYPASS full не получает pending-статус и не генерирует
+   jobs wait, из-за чего финал длинной команды не доходит до композера.
+   v17: jobs-команды не дедуплицируются recentCmds; фильтр декоративных
+   символов вне кавычек (v16); адресная доставка событий (v15); автоотправка
+   синхронных ответов (v14); подхват ТОЛЬКО из код-блоков (v13).
+   v17: не автоотправлять RUNNING-ответы в BYPASS full (устраняет петлю:
+   jobs wait → RUNNING → автоотправка → модель отвечает jobs wait → ...);
+   jobs-команды (@target jobs <op>) не дедуплицируются recentCmds — их
+   повтор нормален, а дедуп ломал цепочку, если модель генерировала
+   новый jobs wait в течение 30с после предыдущего.
+   v16: фильтр декоративных символов в extractCommands — вне кавычек.
+   v15: адресная доставка событий, динамическая реакция на popup.
    v14: автоотправка в BYPASS full для синхронных ответов /ext/exec.
    v13: подхват команд ТОЛЬКО из код-блоков.
    v12: 4 адаптера, popup-переключатели, push-поллинг, FULL-автоотправка. */
-console.log("[bridge-ext] content v16", location.hostname);
+console.log("[bridge-ext] content v17.2", location.hostname);   
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -19,8 +25,6 @@ const ADAPTERS = {
       const legacy = [...el.querySelectorAll("code")]
         .filter((c) => !c.classList.contains("codespan"))
         .map((c) => (c.textContent || "").trim());
-      // текущий рендер блоков кода на z.ai — CodeMirror, без единого <code>;
-      // текст строки собирается из подсвеченных <span> через textContent
       const codemirror = [...el.querySelectorAll(".cm-content")]
         .map((content) => [...content.querySelectorAll(".cm-line")]
           .map((ln) => ln.textContent || "")
@@ -146,7 +150,6 @@ const ADAPTERS = {
 const HOST = location.hostname.replace(/^www\./, "");
 const ADAPTER = ADAPTERS[HOST];
 
-// v15: ключ storage для нашего адаптера — для динамической проверки.
 const ADAPTER_KEY = {
   "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt",
   "chat.qwen.ai": "ad_qwen", "gemini.google.com": "ad_gemini",
@@ -155,7 +158,6 @@ const ADAPTER_KEY = {
 
 if (!ADAPTER) { console.warn("[bridge-ext] домен без адаптера:", HOST); }
 else {
-  // ---------- проверка: адаптер включен в popup? ----------
   chrome.storage.local.get(["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"]).then((st) => {
     if (ADAPTER_KEY && st[ADAPTER_KEY] === false) {
       console.log("[bridge-ext] адаптер выключен в popup — content не активен");
@@ -166,7 +168,6 @@ else {
     initBridge();
   }).catch(() => { window.__BRIDGE_DISABLED__ = false; initBridge(); });
 
-  // v15: динамическая реакция на изменение чекбоксов в popup.
   if (ADAPTER_KEY) {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;
@@ -259,7 +260,12 @@ else {
       return ADAPTER.send();
     }
 
-    function maybeAutoSend(inserted) {
+      // v17.2: автоотправка RUNNING ВОССТАНОВЛЕНА. Без неё модель в BYPASS full
+      // не получает сигнала о ходе выполнения длинной команды и перестаёт
+      // генерировать jobs wait → финал не публикуется (exec_done идёт только
+      // через handle_jobs при завершении). Проблема петли (RUNNING → jobs wait
+      // → RUNNING) решается иначе — см. правку runner._finish в итерации B.
+    function maybeAutoSend(inserted, text) {
       if (!window.__BYPASS_FULL__) return;
       if (!inserted) {
         console.log("[bridge-ext] FULL: текст не вставлен — автоотправка пропущена");
@@ -285,10 +291,6 @@ else {
         adapter: ADAPTER.name, selectors_ok: selectorsOk(), url: location.href } });
     }, 20000);
 
-    // v16: декоративные символы считаем «декором» только ВНЕ кавычек.
-    // Внутри '...' и "..." — это данные (например, "{0} → {1}" в -f
-    // формат-строке PowerShell). Раньше простой regex /[→←✓✗⚠]/ резал
-    // такие команды целиком, и они не доходили до моста.
     function hasDecorativeOutsideQuotes(s) {
       let q = null;
       for (let i = 0; i < s.length; i++) {
@@ -341,6 +343,12 @@ else {
         }
       }
       return out;
+    }
+
+    // v17: jobs-команды (@target jobs <op> <id>) не дедуплицируются —
+    // их повтор нормален, а дедуп recentCmds ломал цепочку ожидания.
+    function isJobsCommand(body) {
+      return /^@?[a-z0-9_]*\s*jobs\s+(status|wait|type|kill)\s+cmd_[a-f0-9]{10}/i.test(body || "");
     }
 
     let lastHash = "", prevText = "", stableTicks = 0, busy = false;
@@ -398,7 +406,7 @@ else {
         if (res.ok === false) { recentCmds.delete(body); lastCmdEl = null; }
         if (res.reply_text) {
           const inserted = fillReport(res.reply_text);
-          maybeAutoSend(inserted);
+          maybeAutoSend(inserted, res.reply_text);   // v17: передаём текст
         }
       } finally {
         if (recentCmds.has(body)) recentCmds.set(body, Date.now());
@@ -424,13 +432,16 @@ else {
       if (blocks.length > 1) console.warn("[bridge-ext] несколько блоков, отправляю последний");
       const body = blocks[blocks.length - 1].body;
 
+      // v17: для jobs-команд не проверяем recentCmds — их повтор нормален.
+      const jobs = isJobsCommand(body);
       const prevTs = recentCmds.get(body);
       const sameMsg = (msg === lastCmdEl && body === lastCmdBody);
-      if (sameMsg || (prevTs && Date.now() - prevTs < COOLDOWN_MS)) {
+      if (!jobs && (sameMsg || (prevTs && Date.now() - prevTs < COOLDOWN_MS))) {
         console.log("[bridge-ext] блок уже отработан — пропуск (" +
                     (sameMsg ? "то же сообщение" : "окно " + (COOLDOWN_MS / 1000) + "с") + ")");
         return;
       }
+      if (jobs) console.log("[bridge-ext] jobs-команда — дедуп пропущен");
       lastCmdEl = msg; lastCmdBody = body;
       dispatchCmd(body, h);
     }, 700);
@@ -477,7 +488,7 @@ else {
           `exit ${ev.exit_code}\n─\n${(ev.output_tail || "(нет вывода)").trim()}`;
         const inserted = fillReport(report);
         console.log("[bridge-ext] exec_done обработан: inserted =", inserted, "| BYPASS_FULL =", window.__BYPASS_FULL__);
-        maybeAutoSend(inserted);
+        maybeAutoSend(inserted, report);   // v17: передаём текст
       } else if (ev.kind === "all_done") {
         const rows = (ev.results || []).map(r => {
           const head = `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`;

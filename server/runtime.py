@@ -5,13 +5,16 @@
 функции (исполнение, политика bypass, файловые карточки, форматирование ответов).
 
 Модуль не импортирует FastAPI на уровне модуля. Контекст `ctx` заполняется
-в lifespan из server/main.py. Роуты из main.py читают состояние через `ctx.*`,
-а не через `app.state.*`.
+в lifespan из server/main.py. Роуты из main.py читают состояние через `ctx.*`.
 
-v0.4.3: format_pending_reply показывает общее время с запуска команды;
-_jobs_status_reply принимает waited_seconds; handle_jobs(op=kill) ждёт
-финальный state после Ctrl+C (до 3 с), чтобы модель видела результат,
-а не гадала, что стало с командой.
+v0.4.5:
+- _publish_exec_done_if_terminal формирует reply_text САМ, а не принимает
+  снаружи. Раньше был race: handle_jobs формировал pending-reply (RUNNING),
+  звал publish, но к моменту вызова rec.state уже мог стать DONE → функция
+  публиковала exec_done, внутри которого был RUNNING-заголовок, и content.js
+  его не автоотправлял. Теперь reply формируется ПОСЛЕ проверки terminal.
+- handle_jobs(op=wait) при уже-терминальном состоянии пишет журнал
+  (event=jobs_wait_terminal_already) — раньше была дырка в аудите.
 """
 from __future__ import annotations
 
@@ -40,21 +43,26 @@ from server.terminal.session import TerminalSession
 
 # ============================== Контекст приложения ==========================
 class RuntimeCtx:
-    cfg: dict | None = None
-    journal: Journal | None = None
-    paused: bool = False
-    session: TerminalSession | None = None
-    vault: SecretVault | None = None
-    pipeline: Pipeline | None = None
-    stats: SessionStats | None = None
-    registry: TargetRegistry | None = None
-    approvals: ApprovalStore | None = None
-    runner: ExecRunner | None = None
-    bus: "EventBus | None" = None
-    adapters: dict = field(default_factory=dict)
-    bypass: "BypassState | None" = None
-    history: "History | None" = None
-    all_queue: "AllQueue | None" = None
+    def __init__(self):
+        self.cfg = None
+        self.journal = None
+        self.paused = False
+        self.session = None
+        self.vault = None
+        self.pipeline = None
+        self.stats = None
+        self.registry = None
+        self.approvals = None
+        self.runner = None
+        self.bus = None
+        self.adapters = {}
+        self.bypass = None
+        self.history = None
+        self.all_queue = None
+        # v0.4.5-fix: exec_done_published через __init__, а не field() —
+        # RuntimeCtx не @dataclass, field(default_factory=...) вернул бы
+        # объект Field, у которого нет метода .add().
+        self.exec_done_published = set()
 
 
 ctx = RuntimeCtx()
@@ -105,7 +113,11 @@ class BypassState:
     def on(self, level: str, prod_ok: bool) -> None:
         self.active = True
         self.level = level
-        self.prod_ok = prod_ok
+        # v0.4.6: prod_ok имеет смысл ТОЛЬКО для full. В soft подтверждение
+        # destructive/prod-команд делается карточкой (без пина) — там prod_ok
+        # ничего не разрешает. Форсим False, чтобы UI и журнал не путали
+        # "soft" и "soft+prod".
+        self.prod_ok = prod_ok if level == "full" else False
         self.started = time.time()
         self.counter = 0
 
@@ -193,7 +205,7 @@ class AllQueue:
                     results.append({"target": item.target_name,
                                     "error": "shell-сессия мертва — нужен перезапуск сервера"})
                     break
-                exec_id = runner.start(command)
+                exec_id = runner.start(command, raw=plan.raw)
                 if ctx.bypass.active:
                     ctx.bypass.tick()
                 ctx.journal.append({"event": "route", "exec_id": exec_id,
@@ -268,7 +280,6 @@ class ExtCommandRequest(BaseModel):
 
 
 class ExtExecRequest(ExtCommandRequest):
-    # default=60 — длительные установки часто не укладываются в 45с.
     wait_seconds: int = Field(default=60, ge=0, le=60)
 
 
@@ -354,18 +365,26 @@ def _format_chat_reply(target: str, command: str, exit_code, output_tail: str, o
     return f"❯ {_short_cmd(command)}\nexit {exit_code}\n─\n{_chat_tail(output_tail)}"
 
 
+def _format_terminal_reply(rec, view: dict) -> str:
+    """v0.4.5: сборка финального reply для exec_done. Используется в
+    _publish_exec_done_if_terminal — там reply формируется ПОСЛЕ проверки
+    rec.state, чтобы не протащить pending-заголовок RUNNING."""
+    display_cmd = rec.raw or rec.command
+    return (f"❯ {_short_cmd(display_cmd)}\n"
+            f"exit {view['exit_code']}\n"
+            f"─\n{_chat_tail(view['output_tail'])}")
+
+
 def format_pending_reply(command: str, view: dict, exec_id: str,
                          waited_seconds: int) -> str:
     """Формат ответа модели, когда команда НЕ завершилась за waited_seconds.
 
-    v0.4.3: показываем общее время с момента старта команды (rec.created),
-    чтобы модель понимала, «долго ли уже идёт», а не только «сколько ждали
-    в этом вызове». Различаем RUNNING и NEEDS_INPUT."""
+    Показываем общее время с момента старта команды (rec.created), чтобы
+    модель понимала, «долго ли уже идёт». Различаем RUNNING и NEEDS_INPUT."""
     cmd_short = _short_cmd(command)
     tail = _chat_tail(view.get("output_tail") or "(нет вывода)")
     state = view.get("state") or "RUNNING"
 
-    # общее время с момента старта команды (секунды)
     created = view.get("created")
     total = int(time.time() - created) if created else None
 
@@ -385,7 +404,6 @@ def format_pending_reply(command: str, view: dict, exec_id: str,
             f"      silent-флаги: /S, -y, --quiet, -Quiet"
         )
 
-    # RUNNING
     total_line = f" · с запуска {total}с" if total is not None else ""
     return (
         f"❯ {cmd_short}\n"
@@ -459,7 +477,7 @@ async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
         raise HTTPException(409, f"terminal busy: {runner.current_id}")
     if not ctx.session.is_alive():
         raise HTTPException(503, "shell-сессия мертва — нужен перезапуск сервера")
-    exec_id = runner.start(command)
+    exec_id = runner.start(command, raw=raw)
     if ctx.bypass.active:
         ctx.bypass.tick()
     ctx.journal.append({
@@ -477,6 +495,8 @@ async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
     ctx.history.add({"raw": raw, "target": item.target_name,
                      "state": view["state"], "exit_code": view["exit_code"],
                      "tier": item.tier})
+    if view["state"] in TERMINAL_STATES:
+        ctx.exec_done_published.add(exec_id)
     return view
 
 
@@ -507,8 +527,6 @@ def ext_dedup(msg_hash: str) -> bool:
 
 # ============================= jobs-команды ===================================
 # Синтаксис: @<любой-target> jobs <op> <exec_id> [arg...]
-# Target-префикс может отсутствовать — background.js подставит @local,
-# если в raw нет ведущего @.
 _JOBS_RE = re.compile(
     r"^(?:@(?P<target>[a-z0-9_]+)\s+)?jobs\s+"
     r"(?P<op>status|wait|type|kill)\s+"
@@ -526,17 +544,44 @@ def is_jobs_command(raw: str) -> re.Match | None:
 def _jobs_status_reply(rec, exec_id: str, waited_seconds: int = 0):
     """Формат ответа для jobs status / jobs wait.
 
-    Возвращает (view, reply). Для завершённой — формат chat_reply;
-    для незавершённой — pending-формат с реальным waited_seconds.
+    Возвращает (view, reply). Для завершённой — формат chat_reply с raw
+    из rec.raw; для незавершённой — pending-формат.
     """
     view = rec_view(rec, ctx.vault)
+    display_cmd = rec.raw or rec.command
     if rec.state in TERMINAL_STATES:
-        reply = (f"❯ {_short_cmd(view['command'])}\n"
-                 f"exit {view['exit_code']}\n"
-                 f"─\n{_chat_tail(view['output_tail'])}")
+        reply = _format_terminal_reply(rec, view)
     else:
-        reply = format_pending_reply(view["command"], view, exec_id, waited_seconds)
+        reply = format_pending_reply(display_cmd, view, exec_id, waited_seconds)
     return view, reply
+
+
+def _publish_exec_done_if_terminal(rec, adapter: str) -> bool:
+    """v0.4.5: публикует exec_done только если команда терминальна.
+
+    reply_text формируется ЗДЕСЬ — после проверки rec.state. Это устраняет
+    race: снаружи pending-reply мог быть сформирован до того, как rec.state
+    стал терминальным, и тогда exec_done уносил бы в шину RUNNING-заголовок.
+
+    Защита от дублей: ctx.exec_done_published.
+    """
+    if rec.state not in TERMINAL_STATES:
+        return False
+    if rec.id in ctx.exec_done_published:
+        return False
+    ctx.exec_done_published.add(rec.id)
+    view = rec_view(rec, ctx.vault)
+    reply_text = _format_terminal_reply(rec, view)
+    ctx.bus.publish("exec_done",
+                    source="jobs",
+                    adapter=adapter,
+                    exec_id=rec.id,
+                    raw=rec.raw or rec.command,
+                    state=view["state"],
+                    exit_code=view["exit_code"],
+                    output_tail=view["output_tail"],
+                    reply_text=reply_text)
+    return True
 
 
 async def handle_jobs(op: str, exec_id: str, arg: str,
@@ -555,11 +600,12 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
 
     is_current = (runner.current_id == exec_id)
     op_l = op.lower()
-    op_label = "@local"   # для «человеческой» формы в ответе; target не важен
+    op_label = "@local"
 
     # ---- status ----
     if op_l == "status":
         view, reply = _jobs_status_reply(rec, exec_id, waited_seconds=0)
+        _publish_exec_done_if_terminal(rec, adapter)
         ctx.journal.append({"event": "jobs_status", "exec_id": exec_id,
                             "adapter": adapter, "state": view["state"]})
         return {"ok": True, "executed": False, "exec_id": exec_id,
@@ -573,18 +619,28 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
             sec = 60
         sec = max(1, min(sec, 60))
 
-        # если уже завершена — сразу финальный ответ
+        # Команда УЖЕ завершена к моменту вызова — быстрый путь.
         if rec.state in TERMINAL_STATES:
             view, reply = _jobs_status_reply(rec, exec_id, waited_seconds=0)
+            published = _publish_exec_done_if_terminal(rec, adapter)
+            ctx.journal.append({"event": "jobs_wait_terminal_already",
+                                "exec_id": exec_id, "adapter": adapter,
+                                "state": view["state"],
+                                "exec_done_published": published})
             return {"ok": True, "executed": False, "exec_id": exec_id,
                     "state": view["state"], "reply_text": reply}
 
-        # ждём до sec секунд
+        # Ждём до sec секунд.
         await _wait_terminal(runner, exec_id, sec)
         view, reply = _jobs_status_reply(rec, exec_id, waited_seconds=sec)
+        # publish вызываем ДО формирования reply? Нет — reply формируем
+        # отдельно, для синхронного ответа dispatchCmd; exec_done собирает
+        # свой reply сам, если rec.state терминальный.
+        published = _publish_exec_done_if_terminal(rec, adapter)
         ctx.journal.append({"event": "jobs_wait", "exec_id": exec_id,
                             "adapter": adapter, "waited": sec,
-                            "state": view["state"]})
+                            "state": view["state"],
+                            "exec_done_published": published})
         return {"ok": True, "executed": False, "exec_id": exec_id,
                 "state": view["state"], "reply_text": reply}
 
@@ -624,10 +680,6 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
             return {"ok": False, "executed": False, "exec_id": exec_id,
                     "reply_text": f"[bridge] ✗ kill не удался (не busy?)"}
 
-        # v0.4.3: ждём перехода в терминальное состояние — Ctrl+C обрабатывается
-        # быстро (обычно <1с), но если процесс игнорирует — через 2с добивание
-        # детей. Даём до 3 секунд, чтобы модель получила финальный state/tail,
-        # а не гадала, что стало с командой.
         for _ in range(15):   # 15 × 0.2 = 3 с
             if rec.state in TERMINAL_STATES:
                 break
@@ -639,9 +691,9 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
                  f"OK · Ctrl+C отправлен (добивание через 2с)\n"
                  f"─ статус после kill: {view['state']} · exit {view['exit_code']}\n"
                  f"─ последние 30 строк:\n{tail}")
+        _publish_exec_done_if_terminal(rec, adapter)
         return {"ok": True, "executed": False, "exec_id": exec_id,
                 "state": view["state"], "reply_text": reply}
 
-    # unreachable при корректной regex, но на всякий случай
     return {"ok": False, "executed": False, "exec_id": exec_id,
             "reply_text": f"[bridge] ✗ неизвестная jobs-операция: {op_l}"}

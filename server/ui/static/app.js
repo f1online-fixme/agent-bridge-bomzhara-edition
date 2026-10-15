@@ -1,5 +1,5 @@
-/* agent-bridge panel — v30
-   v30: модалка BYPASS — три кнопки (Отмена / Включить / Выключить).
+/* agent-bridge panel — v36
+   v36: модалка BYPASS — три кнопки (Отмена / Включить / Выключить).
         Раньше «Активировать» и «Выключить» скрывались друг за другом,
         из-за чего нельзя было переключить soft ↔ full без предварительного
         отключения. Теперь «Включить» всегда видна и применяет текущий
@@ -8,7 +8,7 @@
    v26: строка «Из буфера / ✕ Отменить / Записать» — единый стиль.
    v25: файл-режим «Из буфера» — путь в command-input, статистика в подсказке.
    v24.1: карточка под soft — без пина, бейдж ⚡ soft, оранжевая рамка. */
-console.log("[bridge] app.js v30");
+console.log("[bridge] app.js v36");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -203,7 +203,11 @@ async function pollState() {
   const bb = $("#b-bypass");
   if (bb) {
     if (d.bypass && d.bypass.active) {
-      badge(bb, `⚡ BYPASS ${d.bypass.level}` + (d.bypass.prod_ok ? "+prod" : ""), "err");
+      // v36: +prod показываем ТОЛЬКО при level=full и prod_ok. Для soft
+      // prod_ok не имеет смысла (карточки всех destructive/prod-команд
+      // требуют кнопочного подтверждения).
+      const prodTag = (d.bypass.level === "full" && d.bypass.prod_ok) ? "+prod" : "";
+      badge(bb, `⚡ BYPASS ${d.bypass.level}${prodTag}`, "err");		
       bb.style.animation = "blink 1s infinite";
       window._bypassState = d.bypass;          // ← ДОБАВЛЕНО
     } else {
@@ -535,7 +539,7 @@ $("#btn-clip").onclick = async () => {
 $("#file-clear").onclick = () => exitFileMode("файл отменён");
 
 // ---------- BYPASS ----------
-// v30: три кнопки — Отмена / Включить / Выключить.
+// v36: три кнопки — Отмена / Включить / Выключить.
 // Раньше «Активировать» и «Выключить» были взаимоисключающими (одна скрывалась,
 // когда показывалась другая), из-за чего нельзя было переключить soft↔full
 // без предварительного отключения. Теперь:
@@ -553,7 +557,8 @@ function showBypassModal(cur) {
   if (active) {
     const lvl = document.querySelector(`input[name="bypass-level"][value="${cur.level}"]`);
     if (lvl) lvl.checked = true;
-    $("#bypass-prod").checked = !!cur.prod_ok;
+    // v36: prod_ok осмыслен только для full. При soft всегда off.
+    $("#bypass-prod").checked = (cur.level === "full") && !!cur.prod_ok;
   } else {
     const soft = document.querySelector('input[name="bypass-level"][value="soft"]');
     if (soft) soft.checked = true;
@@ -576,7 +581,7 @@ function hideBypassModal() {
 $("#btn-bypass").onclick = () => showBypassModal(window._bypassState);
 $("#btn-bypass-cancel").onclick = hideBypassModal;
 
-// v30: «Включить BYPASS» — применяет текущий выбор. Если BYPASS уже активен
+// v36: «Включить BYPASS» — применяет текущий выбор. Если BYPASS уже активен
 // с другим уровнем, сервер перезапишет состояние (bypass.on() сбрасывает
 // counter и started, ставит новый level/prod_ok).
 $("#btn-bypass-on").onclick = async () => {
@@ -603,6 +608,9 @@ $("#btn-bypass-off").onclick = async () => {
 document.querySelectorAll('input[name="bypass-level"]').forEach((r) => {
   r.onchange = () => {
     $("#full-prod-row").classList.toggle("hidden", r.value !== "full");
+    // v36: переключение на soft немедленно снимает prod-чекбокс —
+    // в soft он не имеет смысла (destructive/prod идут через карточку).
+    if (r.value === "soft") $("#bypass-prod").checked = false;
   };
 });
 

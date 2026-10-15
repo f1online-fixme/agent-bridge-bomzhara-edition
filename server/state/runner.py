@@ -11,6 +11,11 @@ RUNNING → TIMEOUT | INTERRUPTED
 v0.4.3: output_tail обновляется на каждом тике _watch (rate-limit ~1с),
 чтобы pending-ответы (jobs status/wait, формат незавершённой команды)
 показывали актуальный хвост потока, а не «(нет вывода)» до завершения.
+
+v0.4.4: в ExecRecord добавлено поле `raw` — исходная команда, как её
+получил мост (с @target-префиксом). Нужно, чтобы handle_jobs мог
+публиковать exec_done через шину с тем же raw, что и обычный exec:
+content.js рендерит ❯ <short_cmd(raw)>, а не rewritten ssh-обёртку.
 """
 from __future__ import annotations
 import threading
@@ -27,7 +32,8 @@ TERMINAL_STATES = {"DONE", "TIMEOUT", "INTERRUPTED", "ERROR"}
 @dataclass
 class ExecRecord:
     id: str
-    command: str
+    command: str                    # rewritten (то, что реально ушло в shell)
+    raw: str = ""                   # v0.4.4: исходная команда с @target — для chat-reply
     state: str = "RUNNING"
     nonce: str = ""
     exit_code: int | None = None
@@ -54,12 +60,14 @@ class ExecRunner:
     def busy(self) -> bool:
         return self.current_id is not None
 
-    def start(self, command: str) -> str:
+    def start(self, command: str, raw: str = "") -> str:
+        """Запустить команду. `raw` — исходная команда с @target (для отчётов
+        в чат); если не задана — считается равной `command` (обратная совместимость)."""
         if self.busy():
             raise RuntimeError("terminal busy")
         exec_id = f"cmd_{uuid.uuid4().hex[:10]}"
         nonce = new_nonce()
-        rec = ExecRecord(id=exec_id, command=command, nonce=nonce)
+        rec = ExecRecord(id=exec_id, command=command, raw=raw or command, nonce=nonce)
         self.records[exec_id] = rec
         self.current_id = exec_id
         self._cancel.clear()
@@ -137,8 +145,7 @@ class ExecRunner:
 
                 # v0.4.3: обновляем output_tail на каждом тике, но не чаще раза
                 # в секунду. Иначе pending-ответы (jobs status/wait) и формат
-                # незавершённой команды показывали бы «(нет вывода)», хотя
-                # вывод уже есть — он просто не был скопирован из потока.
+                # незавершённой команды показывали бы «(нет вывода)».
                 now = time.monotonic()
                 if now - rec._last_tail_at >= 1.0:
                     try:
@@ -147,8 +154,6 @@ class ExecRunner:
                             rec.output_tail = self.mask_fn(
                                 mask_markers("\n".join(lines[-tail_n:])))
                     except Exception as e:
-                        # не валим watcher из-за проблем форматирования —
-                        # следующая итерация попробует снова
                         print(f"[bridge] _watch tail update: {e!r}")
                     rec._last_tail_at = now
 
