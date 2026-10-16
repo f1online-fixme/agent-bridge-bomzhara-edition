@@ -13,6 +13,14 @@
   .row { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ddd; }
   label { display: flex; gap: 6px; align-items: center; margin-top: 6px; cursor: pointer; }
   .info { margin-top: 10px; color: #666; font-size: 12px; }
+  /* v16: кнопка принудительного подхвата последней команды из активной вкладки */
+  #grab-last { width: 100%; margin-top: 0; }
+  #grab-status {
+    display: block; margin-top: 6px; font-size: 12px; color: #999; min-height: 15px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  }
+  #grab-status.ok { color: #2a7; }
+  #grab-status.err { color: #c33; }
 </style>
 </head>
 <body>
@@ -40,6 +48,12 @@
 <div class="row">
   <button id="s">Apply</button>
   <span id="st"></span>
+</div>
+
+<div class="row">
+  <button id="grab-last" title="Извлечь последнюю команду из код-блока последнего сообщения активной вкладки чата и отправить на мост">📥 Подхватить команду</button>
+  <span id="grab-status"></span>
+  <div class="info">Работает на <b>активной вкладке</b> чата. Игнорирует дедуп — можно переиграть подхват без F5 страницы.</div>
 </div>
 
 <script src="popup.js"></script>

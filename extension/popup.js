@@ -1,3 +1,9 @@
+// v16: кнопка «Подхватить команду» — просит SW найти активную вкладку
+// чата и переслать в неё grabLast. Content.js извлекает последнюю команду
+// из код-блока последнего сообщения ассистента и отправляет на мост,
+// игнорируя дедуп lastHash/recentCmds. Ответ показывается в status-строке.
+console.log("[popup] v16");
+
 const st = document.getElementById("st");
 const srvStatus = document.getElementById("srv-status");
 
@@ -14,7 +20,7 @@ async function checkServer() {
   try {
     const r = await fetch("http://127.0.0.1:8765/api/health", {
       headers: { "X-Bridge-Token": token },
-      signal: AbortSignal.timeout(3000),   // таймаут 3 сек
+      signal: AbortSignal.timeout(3000),
     });
     if (!r.ok) { srvStatus.textContent = "ошибка (" + r.status + ")"; srvStatus.style.color = "#c33"; return; }
     const d = await r.json();
@@ -41,13 +47,9 @@ async function loadAll() {
   document.getElementById("ad-qwen").checked = s.ad_qwen !== false;
   document.getElementById("ad-gemini").checked = s.ad_gemini !== false;
   document.getElementById("ad-deepseek").checked = s.ad_deepseek !== false;
-  checkServer();   // проверка статуса при каждом открытии popup
+  checkServer();
 }
 
-// v15: после Apply — послать всем content-скриптам сигнал «перечитай себя».
-// Это страховка от гонки, когда storage.onChanged в content.js по какой-то
-// причине не доставлен (например, вкладка была в фоне, SW спал). Функция
-// best-effort: если вкладки нет — она просто получит 0 получателей.
 async function broadcastSettingsApplied() {
   try {
     const tabs = await chrome.tabs.query({
@@ -62,7 +64,6 @@ async function broadcastSettingsApplied() {
   }
 }
 
-// единая точка сохранения: токен + устройство + адаптеры — одним кликом
 document.getElementById("s").onclick = async () => {
   const v = document.getElementById("t").value.trim();
   if (!v) { st.textContent = "empty"; return; }
@@ -78,13 +79,42 @@ document.getElementById("s").onclick = async () => {
   });
   st.textContent = "OK";
   setTimeout(() => { st.textContent = ""; }, 2000);
-  await broadcastSettingsApplied();   // v15: разбудить content-скрипты
-  checkServer();   // обновить статус после сохранения
+  await broadcastSettingsApplied();
+  checkServer();
 };
 
 document.getElementById("t-toggle").onclick = () => {
   const t = document.getElementById("t");
   t.type = t.type === "password" ? "text" : "password";
 };
+
+// v16: кнопка «Подхватить команду»
+const grabBtn = document.getElementById("grab-last");
+const grabStatus = document.getElementById("grab-status");
+if (grabBtn) {
+  grabBtn.onclick = async () => {
+    if (!grabStatus) return;
+    grabStatus.textContent = "…";
+    grabStatus.style.color = "#999";
+    grabBtn.disabled = true;
+    try {
+      const r = await chrome.runtime.sendMessage({ type: "grabLast" })
+        .catch((e) => ({ ok: false, reason: e.message }));
+      if (r && r.ok) {
+        const full = (r.body || "");
+        grabStatus.textContent = "✓ отправлено: " + full;
+        grabStatus.title = full;                 // tooltip с полной командой
+        grabStatus.style.color = "#2a7";
+      } else {
+        grabStatus.textContent = "✗ " + ((r && r.reason) || "не найдено");
+        grabStatus.removeAttribute("title");
+        grabStatus.style.color = "#c33";
+      }
+    } finally {
+      grabBtn.disabled = false;
+      setTimeout(() => { grabStatus.textContent = ""; }, 6000);
+    }
+  };
+}
 
 loadAll();

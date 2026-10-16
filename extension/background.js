@@ -1,3 +1,7 @@
+// v16: обработчик grabLast — по запросу от popup находит активную вкладку
+// чата и пересылает в неё команду grabLast; ответ (ok/body/reason)
+// возвращается в popup. Требует host_permissions для домена чата —
+// они уже есть в manifest.json.
 const BRIDGE = "http://127.0.0.1:8765";
 
 // авто-подхват токена при старте SW и при отсутствии в storage
@@ -26,7 +30,6 @@ async function swPollOnce() {
   try {
     const token = await ensureToken();
     if (!token) return;
-    // опрашиваем шину с МИНИМАЛЬНЫМ курсором всех вкладок (не пропускаем события)
     const tabs = await chrome.tabs.query({ url: [
       "https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*",
       "https://gemini.google.com/*", "https://chat.deepseek.com/*"
@@ -42,7 +45,6 @@ async function swPollOnce() {
     const d = await r.json().catch(() => null);
     if (d && d.events && d.events.length) {
       swLastEventId = d.events[d.events.length - 1].id;
-      // настройки адаптеров (какие включены)
       const { ad_zai, ad_gpt, ad_qwen, ad_gemini, ad_deepseek } = await chrome.storage.local.get(
         ["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"]);
       const adapterEnabled = {
@@ -55,25 +57,18 @@ async function swPollOnce() {
         "https://gemini.google.com/*", "https://chat.deepseek.com/*"
       ]});
       for (const t of tabs) {
-        // адаптер вкладки — по URL
         const host = (t.url || "").match(/^https:\/\/([^/]+)/)?.[1]?.replace(/^www\./, "") || "";
         const aname = { "chat.z.ai": "zai", "chatgpt.com": "gpt",
                         "chat.qwen.ai": "qwen", "gemini.google.com": "gemini",
                         "chat.deepseek.com": "deepseek" }[host];
-        if (!aname || !adapterEnabled[aname]) continue;   // выключенный адаптер — skip
+        if (!aname || !adapterEnabled[aname]) continue;
         const cur = tabCursors[t.id] ?? 0;
         const pending = d.events.filter(e => e.id > cur);
         if (!pending.length) continue;
-        // v15: событие с явным adapter адресуется ТОЛЬКО этому адаптеру.
-        // Событие без adapter (bypass_on/off, killed, ...) — broadcast всем
-        // включённым вкладкам. Это гарантирует, что exec_done с adapter=qwen
-        // не попадёт в композер deepseek, даже если тот content активен.
         for (const ev of pending) {
           if (ev.adapter && ev.adapter !== aname) continue;
           chrome.tabs.sendMessage(t.id, { type: "busEvent", event: ev }).catch(() => {});
         }
-        // Курсор двигаем по ВСЕЙ пачке, включая чужие события: иначе при
-        // следующем поллинге они снова прилетят и снова будут отфильтрованы.
         tabCursors[t.id] = pending[pending.length - 1].id;
       }
     }
@@ -83,10 +78,6 @@ setInterval(swPollOnce, 1500);
 swPollOnce();
 
 // ---- очистка tabCursors от закрытых вкладок ----
-// Записи создаются в swPollOnce и иначе живут до перезапуска SW.
-// chrome.tabs.onRemoved срабатывает надёжнее и мгновенно, но интервал —
-// страховка на случай пропущенного события (SW уснул ровно в момент
-// закрытия вкладки, событие потеряно).
 chrome.tabs.onRemoved.addListener((tabId) => {
   delete tabCursors[tabId];
 });
@@ -102,10 +93,6 @@ setInterval(async () => {
 }, 60000);
 
 // ---- реакция на смену включённых адаптеров в popup ----
-// Снятие галочки ad_deepseek (и т.п.) немедленно сбрасывает таб-курсор
-// этой вкладки, чтобы при возврате галочки вкладка не получила весь
-// накопленный хвост событий. Реакция самих content.js на storage.onChanged
-// реализована в content.js (см. там) — здесь только гигиена курсоров.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   const keys = ["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"];
@@ -120,11 +107,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   })();
 });
 
-// ---- сообщение от popup: «я применил настройки, разбуди content.js» ----
-// Popup после chrome.storage.local.set посылает всем content-скриптам
-// {type:"settingsApplied"} — content.js перечитывает состояние адаптера
-// из storage и включает/выключает себя. Это страховка от случаев, когда
-// storage.onChanged по какой-то причине не доставляется (SW спал, гонка).
+// ---- маршрутизация сообщений от content/popup ----
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // токен для content
   if (msg.type === "getToken") {
@@ -161,11 +144,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         const endpoint = msg.type === "extFile" ? "/ext/file" : (msg.exec ? "/ext/exec" : "/ext/command");
-        // подстановка цели из настроек (оператор выбрал в popup)
         const { target_device } = await chrome.storage.local.get("target_device");
         let raw = msg.payload.raw || "";
-        // если LLM уже прислала @цель — не трогаем (совместимость);
-        // иначе добавляем цель из настроек
         if (!/^@[a-z0-9_]+\s/i.test(raw) && target_device) {
           raw = "@" + target_device + " " + raw;
         }
@@ -207,5 +187,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         for (const t of tabs) chrome.tabs.sendMessage(t.id, msg).catch(() => {});
       });
     return;
+  }
+
+  // v16: принудительный подхват последней команды из активной вкладки.
+  // Popup посылает {type:"grabLast"}, SW находит активную вкладку, проверяет
+  // домен, пересылает {type:"grabLast"} в content.js, ждёт ответ и передаёт
+  // его в popup.
+  if (msg.type === "grabLast") {
+    (async () => {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tabs.length) { sendResponse({ ok: false, reason: "нет активной вкладки" }); return; }
+        const t = tabs[0];
+        const host = (t.url || "").match(/^https:\/\/([^/]+)/)?.[1]?.replace(/^www\./, "") || "";
+        const aname = { "chat.z.ai": "zai", "chatgpt.com": "gpt",
+                        "chat.qwen.ai": "qwen", "gemini.google.com": "gemini",
+                        "chat.deepseek.com": "deepseek" }[host];
+        if (!aname) {
+          sendResponse({ ok: false, reason: "активная вкладка не чат (" + (host || "unknown") + ")" });
+          return;
+        }
+        const resp = await chrome.tabs.sendMessage(t.id, { type: "grabLast" })
+          .catch((e) => ({ ok: false, reason: "content.js не ответил: " + (e.message || "") }));
+        sendResponse(resp || { ok: false, reason: "пустой ответ от вкладки" });
+      } catch (e) {
+        sendResponse({ ok: false, reason: e.message });
+      }
+    })();
+    return true;   // асинхронный sendResponse
   }
 });

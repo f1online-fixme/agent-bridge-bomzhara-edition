@@ -1,20 +1,14 @@
-/* v17.2: автоотправка RUNNING восстановлена (убрана ошибочная блокировка).
-   Без неё модель в BYPASS full не получает pending-статус и не генерирует
-   jobs wait, из-за чего финал длинной команды не доходит до композера.
-   v17: jobs-команды не дедуплицируются recentCmds; фильтр декоративных
-   символов вне кавычек (v16); адресная доставка событий (v15); автоотправка
-   синхронных ответов (v14); подхват ТОЛЬКО из код-блоков (v13).
-   v17: не автоотправлять RUNNING-ответы в BYPASS full (устраняет петлю:
-   jobs wait → RUNNING → автоотправка → модель отвечает jobs wait → ...);
-   jobs-команды (@target jobs <op>) не дедуплицируются recentCmds — их
-   повтор нормален, а дедуп ломал цепочку, если модель генерировала
-   новый jobs wait в течение 30с после предыдущего.
-   v16: фильтр декоративных символов в extractCommands — вне кавычек.
+/* v17.3: обработчик grabLast — по клику из popup извлекает последнюю
+   команду из код-блока в последнем сообщении ассистента и отправляет на
+   мост БЕЗ проверок lastHash и recentCmds (принудительный подхват).
+   v17.2: автоотправка RUNNING восстановлена.
+   v17: jobs-команды не дедуплицируются recentCmds.
+   v16: фильтр декоративных символов вне кавычек.
    v15: адресная доставка событий, динамическая реакция на popup.
    v14: автоотправка в BYPASS full для синхронных ответов /ext/exec.
    v13: подхват команд ТОЛЬКО из код-блоков.
    v12: 4 адаптера, popup-переключатели, push-поллинг, FULL-автоотправка. */
-console.log("[bridge-ext] content v17.2", location.hostname);   
+console.log("[bridge-ext] content v17.3", location.hostname);
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -260,11 +254,6 @@ else {
       return ADAPTER.send();
     }
 
-      // v17.2: автоотправка RUNNING ВОССТАНОВЛЕНА. Без неё модель в BYPASS full
-      // не получает сигнала о ходе выполнения длинной команды и перестаёт
-      // генерировать jobs wait → финал не публикуется (exec_done идёт только
-      // через handle_jobs при завершении). Проблема петли (RUNNING → jobs wait
-      // → RUNNING) решается иначе — см. правку runner._finish в итерации B.
     function maybeAutoSend(inserted, text) {
       if (!window.__BYPASS_FULL__) return;
       if (!inserted) {
@@ -345,8 +334,6 @@ else {
       return out;
     }
 
-    // v17: jobs-команды (@target jobs <op> <id>) не дедуплицируются —
-    // их повтор нормален, а дедуп recentCmds ломал цепочку ожидания.
     function isJobsCommand(body) {
       return /^@?[a-z0-9_]*\s*jobs\s+(status|wait|type|kill)\s+cmd_[a-f0-9]{10}/i.test(body || "");
     }
@@ -406,7 +393,7 @@ else {
         if (res.ok === false) { recentCmds.delete(body); lastCmdEl = null; }
         if (res.reply_text) {
           const inserted = fillReport(res.reply_text);
-          maybeAutoSend(inserted, res.reply_text);   // v17: передаём текст
+          maybeAutoSend(inserted, res.reply_text);
         }
       } finally {
         if (recentCmds.has(body)) recentCmds.set(body, Date.now());
@@ -432,7 +419,6 @@ else {
       if (blocks.length > 1) console.warn("[bridge-ext] несколько блоков, отправляю последний");
       const body = blocks[blocks.length - 1].body;
 
-      // v17: для jobs-команд не проверяем recentCmds — их повтор нормален.
       const jobs = isJobsCommand(body);
       const prevTs = recentCmds.get(body);
       const sameMsg = (msg === lastCmdEl && body === lastCmdBody);
@@ -488,7 +474,7 @@ else {
           `exit ${ev.exit_code}\n─\n${(ev.output_tail || "(нет вывода)").trim()}`;
         const inserted = fillReport(report);
         console.log("[bridge-ext] exec_done обработан: inserted =", inserted, "| BYPASS_FULL =", window.__BYPASS_FULL__);
-        maybeAutoSend(inserted, report);   // v17: передаём текст
+        maybeAutoSend(inserted, report);
       } else if (ev.kind === "all_done") {
         const rows = (ev.results || []).map(r => {
           const head = `@${r.target}: ${r.error ? "ERR " + r.error : "exit " + r.exit_code}`;
@@ -505,7 +491,7 @@ else {
       }
     }
 
-    chrome.runtime.onMessage.addListener((msg) => {
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg.type === "busEvent") {
         const ev = msg.event || {};
         console.log("[bridge-ext] onMessage получил: busEvent", ev.kind, ev.id);
@@ -526,6 +512,47 @@ else {
           }
         }).catch(() => {});
         return;
+      }
+      // v17.3: принудительный подхват последней команды из активной вкладки.
+      // Игнорирует lastHash и recentCmds — пользователь нажал кнопку в popup
+      // осознанно, значит отправляем. Нужен для случая, когда сообщение уже
+      // прошло поллер и было отброшено по дедупу, а пользователь хочет
+      // «переиграть» подхват без F5.
+      if (msg.type === "grabLast") {
+        if (window.__BRIDGE_DISABLED__) {
+          sendResponse({ ok: false, reason: "адаптер выключен в popup" });
+          return true;
+        }
+        try {
+          if (busy) {
+            sendResponse({ ok: false, reason: "терминал занят другой командой" });
+            return true;
+          }
+          const m = ADAPTER.lastMsg();
+          if (!m) {
+            sendResponse({ ok: false, reason: "нет сообщений ассистента" });
+            return true;
+          }
+          const blocks = extractCommands(m);
+          if (!blocks.length) {
+            sendResponse({ ok: false, reason: "в последнем сообщении нет команды в код-блоке" });
+            return true;
+          }
+          const body = blocks[blocks.length - 1].body;
+          const t = m.innerText || "";
+          const h = hash(t);
+          // обновляем дедуп-состояние: следующий обычный тик поллера не
+          // должен повторно отправить ту же команду
+          lastHash = h;
+          lastCmdEl = m; lastCmdBody = body;
+          recentCmds.set(body, Date.now());
+          console.log("[bridge-ext] grabLast: отправляю", body.slice(0, 80));
+          dispatchCmd(body, h);
+          sendResponse({ ok: true, body });
+        } catch (e) {
+          sendResponse({ ok: false, reason: e.message });
+        }
+        return true;   // sendResponse асинхронный (для ветки busy/ошибок — sync, но true безопасен)
       }
     });
   } // end if ADAPTER
