@@ -13,14 +13,6 @@ targets:
 
 
 def patch_app_state(tmp_path, monkeypatch):
-    """Тестовый registry + bypass, проброшенные в runtime.ctx —
-    bypass_allows/_is_prod_target читают их оттуда, не из Pipeline.
-
-    raising=False: в тестовом окружении lifespan не выполнялся, и
-    ctx.registry/ctx.bypass могли ещё не существовать. monkeypatch с
-    raising=False создаст атрибуты, а в teardown удалит их — состояние
-    восстанавливается корректно даже для отсутствовавших атрибутов.
-    """
     from server.runtime import ctx, BypassState
     hp = tmp_path / "hosts.yaml"
     hp.write_text(HOSTS, encoding="utf-8")
@@ -39,8 +31,6 @@ def test_resolve_tags_and_scopes(tmp_path):
 
 
 def test_default_deny_unknown(tmp_path):
-    """Нераспознанное не может быть auto — суть default-deny.
-    vps2 (dev) показывает чистое правило скоупа; vps1 (prod) — поверх оверлей."""
     p = make_pipeline(tmp_path)
     plan = p.plan("@vps2 someobscureutility --do-things")
     assert plan.items[0].tier == "reversible"
@@ -86,8 +76,8 @@ def test_rewrite_escaping():
     t2 = _make_target("vps1", vps)
     rw = rewrite(t2, "echo 'hi'; ls $HOME")
     assert "root@203.0.113.10" in rw
-    assert "''hi''" in rw          # одинарные удвоены
-    assert rw.count("'") % 2 == 0  # контейнер закрыт
+    assert "''hi''" in rw
+    assert rw.count("'") % 2 == 0
 
 
 def test_plan_read_only_auto(tmp_path):
@@ -164,9 +154,6 @@ def test_composite_command_and_operator_takes_strictest_tier(tmp_path):
 
 
 def test_bypass_soft_blocks_destructive(tmp_path):
-    """SOFT должен пропускать всё, КРОМЕ destructive — именно это и было
-    сломано: is_destructive_item сравнивал item.action (auto|confirm|
-    confirm_id) с 'destructive', а это значение tier, не action."""
     from server.runtime import bypass_allows, is_destructive_item
     p = make_pipeline(tmp_path)
     item = p.plan("@local Remove-Item -Recurse -Force C:\\temp").items[0]
@@ -175,12 +162,6 @@ def test_bypass_soft_blocks_destructive(tmp_path):
 
 
 def test_bypass_allows_soft_rejects_destructive_end_to_end(tmp_path, monkeypatch):
-    """Сквозная проверка bypass_allows (не только is_destructive_item) —
-    SOFT обязан отклонять destructive и пропускать всё остальное.
-
-    ctx.bypass подменяется через monkeypatch: тест не трогает реальное
-    состояние приложения, monkeypatch сам откатит подмену в конце теста.
-    """
     from server.runtime import bypass_allows, ctx, BypassState
 
     bp = BypassState()
@@ -196,7 +177,6 @@ def test_bypass_allows_soft_rejects_destructive_end_to_end(tmp_path, monkeypatch
 
 
 def test_single_ampersand_is_also_a_separator(tmp_path):
-    """Одиночный & — фоновый разделитель в POSIX-шелле, не только &&."""
     p = make_pipeline(tmp_path)
     item = p.plan("@local ls & Remove-Item -Force /tmp/pwn").items[0]
     assert item.tier != "read_only"
@@ -204,8 +184,6 @@ def test_single_ampersand_is_also_a_separator(tmp_path):
 
 
 def test_bypass_soft_allows_system(tmp_path, monkeypatch):
-    """SOFT блокирует только destructive и prod; system (sudo, set-service)
-    должен пропускаться."""
     from server.runtime import bypass_allows, ctx, BypassState
 
     hp = tmp_path / "hosts.yaml"
@@ -266,8 +244,20 @@ def test_short_secret_masked(tmp_path):
 
 
 def test_redirect_quoting(tmp_path):
+    """'>' вне кавычек = запись, кроме чистых fd-дублирований (>N&1, >&N)."""
     p = make_pipeline(tmp_path)
+
+    # Не запись: read_only-команда остаётся read_only
     assert p.plan('@local echo hi 2>&1').items[0].tier == "read_only"
+    assert p.plan('@local echo hi >&2').items[0].tier == "read_only"
     assert p.plan('@local echo "a > b"').items[0].tier == "read_only"
+
+    # Запись: tier поднимается (для windows-local echo — это reversible)
     assert p.plan('@local echo hi >> C:\\temp\\a.txt').items[0].tier != "read_only"
+    assert p.plan('@local echo hi > C:\\temp\\a.txt').items[0].tier != "read_only"
+    assert p.plan('@local echo hi 2> C:\\temp\\a.txt').items[0].tier != "read_only"
+    assert p.plan('@local echo hi &> C:\\temp\\a.txt').items[0].tier != "read_only"
+    assert p.plan('@local echo hi >& C:\\temp\\a.txt').items[0].tier != "read_only"
+
+    # Неопознанная базовая команда (cmd) — reversible (default-deny)
     assert p.plan('@local cmd /c echo hi').items[0].tier == "reversible"

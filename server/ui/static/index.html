@@ -5,12 +5,12 @@
 <title>agent-bridge</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/vendor/xterm.css">
-<link rel="stylesheet" href="/style.css?v=36">
+<link rel="stylesheet" href="/style.css?v=37">
 </head>
 <body>
 <header>
   <div class="brand">agent-bridge</div>
-  <span id="ver" class="badge">v36</span>
+  <span id="ver" class="badge">v37</span>
   <span id="b-shell" class="badge">shell ?</span>
   <span id="b-ready" class="badge">ready ?</span>
   <span id="b-busy" class="badge">свободен</span>
@@ -43,8 +43,8 @@
       <textarea id="command-input" rows="1" placeholder="@vps_1 ufw status verbose — или — файл из буфера"></textarea>
       <textarea id="file-content" rows="6" class="hidden" placeholder="содержимое файла"></textarea>
       <div class="row run-bar">
-        <button id="btn-clip">Из буфера</button>
-        <button id="btn-run" class="primary">Выполнить</button>
+        <button id="btn-clip">📋 Из буфера</button>
+        <button id="btn-run" class="primary">✓ Выполнить</button>
         <button id="file-clear" class="hidden" title="Отменить загрузку файла">✕ Отменить</button>
         <span id="run-msg" class="msg"></span>
       </div>
@@ -103,6 +103,6 @@
   </div>
 </div>
 <script src="/vendor/xterm.js"></script>
-<script src="/app.js?v=36"></script>
+<script src="/app.js?v=37"></script>
 </body>
 </html>

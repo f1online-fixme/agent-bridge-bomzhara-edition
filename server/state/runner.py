@@ -8,14 +8,13 @@ RUNNING → TIMEOUT | INTERRUPTED
 Экран pyte — для глаз (/api/screen), логике не нужен.
 Секреты: всё, что пишется в журнал, проходит через mask_fn.
 
-v0.4.3: output_tail обновляется на каждом тике _watch (rate-limit ~1с),
-чтобы pending-ответы (jobs status/wait, формат незавершённой команды)
-показывали актуальный хвост потока, а не «(нет вывода)» до завершения.
-
-v0.4.4: в ExecRecord добавлено поле `raw` — исходная команда, как её
-получил мост (с @target-префиксом). Нужно, чтобы handle_jobs мог
-публиковать exec_done через шину с тем же raw, что и обычный exec:
-content.js рендерит ❯ <short_cmd(raw)>, а не rewritten ssh-обёртку.
+v0.4.6:
+- _watch проверяет маркер завершения ДО _cancel. Если команда уже отработала
+  (маркер в буфере), но параллельно пришёл interrupt() — состояние будет
+  DONE с полным tail, а не INTERRUPTED с пустым. Раньше проверка _cancel
+  стояла первой и при гонке «перебивала» уже готовый DONE.
+- Диагностика в journal: watch_cancelled (длина capture на момент cancel),
+  interrupted_empty (если при INTERRUPTED clean_output вернул пусто).
 """
 from __future__ import annotations
 import threading
@@ -41,8 +40,6 @@ class ExecRecord:
     prompt_hint: str | None = None
     created: float = field(default_factory=time.time)
     finished: float | None = None
-    # v0.4.3: метка последнего обновления output_tail — rate-limit ~1с,
-    # чтобы не гонять clean_output на каждом тике 0.15с.
     _last_tail_at: float = field(default=0.0, repr=False)
 
 
@@ -61,8 +58,6 @@ class ExecRunner:
         return self.current_id is not None
 
     def start(self, command: str, raw: str = "") -> str:
-        """Запустить команду. `raw` — исходная команда с @target (для отчётов
-        в чат); если не задана — считается равной `command` (обратная совместимость)."""
         if self.busy():
             raise RuntimeError("terminal busy")
         exec_id = f"cmd_{uuid.uuid4().hex[:10]}"
@@ -84,14 +79,10 @@ class ExecRunner:
             return False
         self._cancel.set()
         self.session.write("\x03")  # Ctrl+C
-        # процессы, игнорирующие Ctrl+C (gsudo с долгим повышенным потомком,
-        # wsl.exe, долгий .NET-вызов), добиваем через 2с; сам shell остаётся жив
         threading.Timer(2.0, self._kill_children).start()
         return True
 
     def _kill_children(self) -> None:
-        """Убивает ПРЯМЫХ потомков shell (не сам shell) — приглашение возвращается.
-        Не трогаем, если за эти 2с уже стартовала новая команда."""
         if self.busy():
             return
         pid = getattr(self.session.proc, "pid", None)
@@ -108,7 +99,6 @@ class ExecRunner:
             print(f"[bridge] kill_children: {e!r}")
 
     def type_text(self, text: str, submit: bool = True) -> None:
-        """Ручной ввод в живую сессию (пароли, ответы, свои команды)."""
         if not self.session.is_alive():
             raise RuntimeError("shell-сессия мертва — нужен перезапуск сервера")
         self.session.write(text + ("\n" if submit else ""))
@@ -122,15 +112,22 @@ class ExecRunner:
         try:
             while True:
                 time.sleep(0.15)
-                if self._cancel.is_set():
-                    self._finish(rec, "INTERRUPTED", tail_n)
-                    return
                 piece = self.session.capture.since(self._start_pos)
 
+                # v0.4.6: СНАЧАЛА маркер завершения. Если команда отработала —
+                # это факт, независимо от того, что параллельно пришёл cancel.
                 rc = find_marker(piece, rec.nonce)
                 if rc is not None:
                     rec.exit_code = rc
                     self._finish(rec, "DONE", tail_n)
+                    return
+
+                # Только после проверки маркера реагируем на cancel.
+                if self._cancel.is_set():
+                    self.journal.append({"event": "watch_cancelled",
+                                         "exec_id": rec.id,
+                                         "capture_len": len(piece or "")})
+                    self._finish(rec, "INTERRUPTED", tail_n)
                     return
 
                 if not self.session.is_alive():
@@ -143,9 +140,6 @@ class ExecRunner:
                     self._finish(rec, "TIMEOUT", tail_n)
                     return
 
-                # v0.4.3: обновляем output_tail на каждом тике, но не чаще раза
-                # в секунду. Иначе pending-ответы (jobs status/wait) и формат
-                # незавершённой команды показывали бы «(нет вывода)».
                 now = time.monotonic()
                 if now - rec._last_tail_at >= 1.0:
                     try:
@@ -168,7 +162,7 @@ class ExecRunner:
                                 "kind": guess.kind, "line": self.mask_fn(guess.line),
                             })
                     elif rec.state == "NEEDS_INPUT":
-                        rec.state = "RUNNING"  # приглашение исчезло — ввод принят
+                        rec.state = "RUNNING"
         finally:
             if self.current_id == rec.id:
                 self.current_id = None
@@ -181,6 +175,16 @@ class ExecRunner:
         rec.state = state
         rec.finished = time.time()
         rec.output_tail = self.mask_fn(mask_markers("\n".join(lines[-tail_n:])))
+
+        # v0.4.6: диагностика «пустого INTERRUPTED» — помогает отличить
+        # реальное прерывание (вывода не было) от гонки, где команда уже
+        # завершилась, но маркер не успели прочитать. Раньше это состояние
+        # уходило в чат как «exit None / (нет вывода)» без следов в журнале.
+        if state == "INTERRUPTED" and not rec.output_tail:
+            self.journal.append({"event": "interrupted_empty",
+                                 "exec_id": rec.id,
+                                 "capture_len": len(self.session.capture.since(self._start_pos))})
+
         self.journal.append({
             "event": "exec_end", "exec_id": rec.id, "state": state,
             "exit_code": rec.exit_code,

@@ -45,44 +45,88 @@ class Issue:
     message: str
 
 def _segments(cmd: str) -> list[str]:
-    """Грубое разбиение по ; , | и & вне кавычек (для поиска bare exit)."""
+    """Грубое разбиение по ; , | и & вне кавычек (для поиска bare exit).
+    && — разделитель; одиночный & — разделитель;
+    &1, &2, &> — часть redirect, НЕ разделитель."""
     parts, buf, q = [], [], None
-    for ch in cmd:
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
         if q:
             if ch == q:
                 q = None
             buf.append(ch)
-        elif ch in "'\"":
+            i += 1
+            continue
+        if ch in "'\"":
             q = ch
             buf.append(ch)
-        elif ch in ";|&":
+            i += 1
+            continue
+        if ch in ";|":
             parts.append("".join(buf))
             buf = []
-        else:
-            buf.append(ch)
+            i += 1
+            continue
+        if ch == "&":
+            # && — разделитель
+            if i + 1 < n and cmd[i + 1] == "&":
+                parts.append("".join(buf))
+                buf = []
+                i += 2
+                continue
+            # &1, &2, &> — часть redirect, не разделитель
+            if i + 1 < n and (cmd[i + 1].isdigit() or cmd[i + 1] == ">"):
+                buf.append(ch)
+                i += 1
+                continue
+            # одиночный & — разделитель
+            parts.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
     parts.append("".join(buf))
     return parts
 
 def has_unquoted_redirect(cmd: str) -> bool:
-    """'>' вне кавычек = запись. 2> и 2>&1 (только stderr) не считаем.
-    '&>' (stdout+stderr в файл) — считается."""
+    """'>' вне кавычек = запись.
+
+    Возвращает True, если команда перенаправляет поток В ФАЙЛ или на другой
+    дескриптор, кроме чистого fd-дублирования.
+
+    Не считаются записью:
+      - 2>&1, >&2 (fd-дублирование — stderr в stdout и наоборот)
+    Считаются записью:
+      - > file, >> file (stdout в файл)
+      - 2> file (stderr в файл)
+      - &> file, >& file (stdout+stderr в файл)
+      - *> file (PowerShell: все потоки в файл)
+    """
     q = None
-    for i, ch in enumerate(cmd):
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
         if q:
             if ch == q:
                 q = None
+            i += 1
             continue
         if ch in "'\"":
             q = ch
-        elif ch == ">":
-            # 2> или 1> — stderr/stdout-num префикс: только stderr → не запись
-            # но: если перед числом стоит '&' — это '&>' → запись
-            if i > 0 and cmd[i - 1] in "12":
-                # проверяем ещё символ перед цифрой: '&2>' тоже запись
-                if i > 1 and cmd[i - 2] == "&":
-                    return True
-                continue
+            i += 1
+            continue
+        if ch == ">":
+            next_ch = cmd[i + 1] if i + 1 < n else ""
+            if next_ch == "&":
+                next_next_ch = cmd[i + 2] if i + 2 < n else ""
+                if next_next_ch.isdigit():
+                    # 2>&1, >&2 — дублирование потоков, не запись в файл
+                    i += 2
+                    continue
             return True
+        i += 1
     return False
 
 def validate(command: str) -> list[Issue]:

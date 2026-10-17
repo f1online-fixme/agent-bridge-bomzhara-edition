@@ -3,8 +3,15 @@ param(
     [string]$Base = "http://127.0.0.1:8765",
     [string]$Token = ""
 )
+# Путь к токену относительно корня проекта — работает при запуске из любой папки.
+$root = Split-Path $PSScriptRoot -Parent
 if (-not $Token) {
-    $Token = (Get-Content "config\token.secret" -Raw).Trim()
+    $tokPath = Join-Path $root "config\token.secret"
+    if (Test-Path $tokPath) {
+        $Token = (Get-Content $tokPath -Raw).Trim()
+    } else {
+        Write-Host "WARN: $tokPath не найден, используется пустой токен (ожидаем 403)" -ForegroundColor Yellow
+    }
 }
  $script:pass = 0; $script:fail = 0
 
@@ -22,7 +29,7 @@ function Assert([string]$Name, [bool]$Cond, $Detail = $null) {
            if ($Detail) { Write-Host "         $Detail" -ForegroundColor Yellow } }
 }
 function Start-Exec([string]$Command, [int]$Wait = 0) {
-    $resp = Invoke-Api Post "/api/exec" @{ raw = $Command; wait_seconds = $Wait }	
+    $resp = Invoke-Api Post "/api/exec" @{ raw = $Command; wait_seconds = $Wait }
     if (-not $resp.ok) { throw "Start-Exec HTTP $($resp.status) — терминал занят предыдущим кейсом? Сначала разбери предыдущий FAIL." }
     return $resp.data
 }
@@ -47,11 +54,19 @@ Write-Host "== 2. Экран: dot-source живёт в сессии =="
  $scr = ((Invoke-Api Get "/api/screen?lines=10").data.lines -join "`n")
 Assert "промпт BRIDGE> на экране" ($scr -match "BRIDGE>") $scr
 
-Write-Host "== 3. Базовая команда + кириллица ЧЕРЕЗ мост =="
+Write-Host "== 3. Базовая команда =="
  $r = Start-Exec "Get-ChildItem C:\ | Select-Object -First 15 -ExpandProperty Name" -Wait 30
 Assert "DONE" ($r.state -eq "DONE") ($r | ConvertTo-Json -Compress)
 Assert "exit 0" ($r.exit_code -eq 0) "rc=$($r.exit_code)"
-Assert "кириллица читаема" ($r.output_tail -match "Тестовая папка") $r.output_tail
+
+Write-Host "== 3b. Кодировка UTF-8 (кириллица) =="
+ # v0.4.7: раньше проверяли наличие 'Тестовая папка' на C:\ — хрупко (папка
+ # могла отсутствовать/переименоваться). Пишем кириллицу напрямую и читаем
+ # обратно через мост — проверяем UTF-8 end-to-end, не файловую систему.
+ $r = Start-Exec 'Write-Output "Тестовая строка кириллицы"' -Wait 15
+Assert "DONE" ($r.state -eq "DONE") "state=$($r.state)"
+Assert "exit 0" ($r.exit_code -eq 0) "rc=$($r.exit_code)"
+Assert "кириллица читаема" ($r.output_tail -match "Тестовая строка кириллицы") "[$($r.output_tail)]"
 
 Write-Host "== 4. Нативный exit code =="
  $r = Start-Exec "cmd /c exit 7" -Wait 15
@@ -80,7 +95,8 @@ if ($r.state -eq "NEEDS_INPUT") {
 Write-Host "== 8. 409 при занятом терминале =="
  $r = Start-Exec "Start-Sleep 20"
 Start-Sleep -Milliseconds 400
- $c = Invoke-Api Post "/api/exec" @{ command = "Write-Output x"; wait_seconds = 0 }
+ # v0.4.6: /api/exec принимает `raw`, а не `command` — иначе 422, а не 409.
+ $c = Invoke-Api Post "/api/exec" @{ raw = "Write-Output x"; wait_seconds = 0 }
 Assert "409" ($c.status -eq 409) "status=$($c.status)"
 
 Write-Host "== 9. Interrupt =="
@@ -107,8 +123,10 @@ try {
 }
 
 Write-Host "== 11. Журнал =="
- $logPath = Join-Path (Split-Path $PSScriptRoot -Parent) "logs\journal.jsonl"
- $jl = Get-Content $logPath -Tail 40 | ForEach-Object { $_ | ConvertFrom-Json }
+ # v0.4.6: -Tail 200 — за прогон генерируется >40 строк (route/exec_start/exec_end/needs_input),
+ # хвоста 40 не хватало, и старые exec_start вытеснялись.
+ $logPath = Join-Path $root "logs\journal.jsonl"
+ $jl = Get-Content $logPath -Tail 200 | ForEach-Object { $_ | ConvertFrom-Json }
  $s = ($jl | Where-Object event -eq "exec_start").Count
  $e = ($jl | Where-Object event -eq "exec_end").Count
 Assert "start/end пары в journal" ($s -ge 7 -and $e -ge 7) "starts=$s ends=$e"

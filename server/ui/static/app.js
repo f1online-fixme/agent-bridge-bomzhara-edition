@@ -1,14 +1,12 @@
-/* agent-bridge panel — v36
-   v36: модалка BYPASS — три кнопки (Отмена / Включить / Выключить).
-        Раньше «Активировать» и «Выключить» скрывались друг за другом,
-        из-за чего нельзя было переключить soft ↔ full без предварительного
-        отключения. Теперь «Включить» всегда видна и применяет текущий
-        выбор radio/checkbox; «Выключить» — только когда BYPASS активен.
+/* agent-bridge panel — v30.2
+   v30.2: кнопка «Выполнить» в карточке Выполнение получила галочку ✓
+          (как в карточке Подтверждений); в file-режиме «✓ Записать».
+   v30: модалка BYPASS — три кнопки, переключение soft↔full.
    v29: подкраска команд в Истории по tier.
    v26: строка «Из буфера / ✕ Отменить / Записать» — единый стиль.
    v25: файл-режим «Из буфера» — путь в command-input, статистика в подсказке.
    v24.1: карточка под soft — без пина, бейдж ⚡ soft, оранжевая рамка. */
-console.log("[bridge] app.js v36");
+console.log("[bridge] app.js v30.2");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -149,10 +147,10 @@ const typedBuf = {};
 function autoGrow(el) {
   if (!el) return;
   el.style.height = "auto";
-  el.style.height = Math.min(el.scrollHeight, 200) + "px";   // потолок 200px
+  el.style.height = Math.min(el.scrollHeight, 200) + "px";
 }
 
-const historyStore = {};   // hid -> raw команда
+const historyStore = {};
 
 function updateAges(box) {
   const now = Date.now() / 1000;
@@ -199,21 +197,17 @@ async function pollState() {
   badge($("#b-breaker"), `📋 ${stt.total ?? 0} | ⚠ ${stt.errors ?? 0} | ↻ ${stt.repeats ?? 0}`,
         (stt.errors ?? 0) > 5 ? "warn" : "ok");
 
-  // BYPASS-бейдж
   const bb = $("#b-bypass");
   if (bb) {
     if (d.bypass && d.bypass.active) {
-      // v36: +prod показываем ТОЛЬКО при level=full и prod_ok. Для soft
-      // prod_ok не имеет смысла (карточки всех destructive/prod-команд
-      // требуют кнопочного подтверждения).
       const prodTag = (d.bypass.level === "full" && d.bypass.prod_ok) ? "+prod" : "";
-      badge(bb, `⚡ BYPASS ${d.bypass.level}${prodTag}`, "err");		
+      badge(bb, `⚡ BYPASS ${d.bypass.level}${prodTag}`, "err");
       bb.style.animation = "blink 1s infinite";
-      window._bypassState = d.bypass;          // ← ДОБАВЛЕНО
+      window._bypassState = d.bypass;
     } else {
       bb.classList.add("hidden");
       bb.style.animation = "";
-      window._bypassState = { active: false, level: "off", prod_ok: false };  // ← ДОБАВЛЕНО
+      window._bypassState = { active: false, level: "off", prod_ok: false };
     }
   }
 
@@ -258,7 +252,6 @@ function renderPending(list) {
     const isFile = p.kind === "file";
     const editBlock = isFile ? "" :
       '<div class="edit-area hidden"><textarea rows="3"></textarea><button class="do-save">Сохранить план</button></div>';
-    // pinRequired: только если action=confirm_id и карточка НЕ создана под bypass soft
     const pinRequired = p.action === "confirm_id" && !p.bypass_soft;
     const card = document.createElement("div");
     card.className = "approval " + (pinRequired ? "pin-required" : "click-only")
@@ -361,17 +354,15 @@ async function renderHistory() {
   const items = r.data.items || [];
   $("#hist-count").textContent = items.length ? `(${items.length})` : "";
 
-  // группировка по датам: заголовок-дата перед первым элементом группы
   let html = "";
   let lastDate = null;
   for (const x of items) {
     historyStore[x.id] = x.raw;
-    const d = (x.date || "").split(" ")[0];   // только дата, без времени
+    const d = (x.date || "").split(" ")[0];
     if (d !== lastDate) {
       html += `<div class="hist-date">${esc(d || "без даты")}</div>`;
       lastDate = d;
     }
-    // подкраска команды по tier: read_only — дефолт, остальные — серверными классами
     const tierCls = x.tier ? ` class="tier-${esc(x.tier)}"` : "";
     html += `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Повторить">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code${tierCls}>${esc(x.raw)}</code></div>`;
   }
@@ -389,10 +380,6 @@ async function renderHistory() {
 }
 
 // ---------- ФАЙЛ-РЕЖИМ (@file из буфера) ----------
-// filePathHidden и #file-content — скрытое хранилище.
-// В UI файл показан «шапкой» @file <путь> в #command-input (readonly)
-// + статистика в подсказке + кнопка «Записать» + кнопка «✕ Отменить».
-
 function fmtBytes(b) {
   if (b < 1024) return b + " B";
   if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " КБ";
@@ -402,7 +389,6 @@ function fmtBytes(b) {
 function fileStats(content) {
   if (!content) return { lines: 0, nonEmpty: 0, bytes: 0 };
   const lines = content.split(/\r?\n/);
-  // trailing empty element после финального \n — не «строка»
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   return {
     lines: lines.length,
@@ -425,7 +411,7 @@ function enterFileMode(path, content) {
   $("#run-msg").textContent =
     `файл · ${st.lines} строк · ${st.nonEmpty} непустых · ${fmtBytes(st.bytes)} · «Записать» → карточка`;
 
-  $("#btn-run").textContent = "Записать";
+  $("#btn-run").textContent = "✓ Записать";
   $("#file-clear").classList.remove("hidden");
 }
 
@@ -439,18 +425,17 @@ function exitFileMode(hint) {
   ci.classList.remove("file-mode");
   autoGrow(ci);
 
-  $("#btn-run").textContent = "Выполнить";
+  $("#btn-run").textContent = "✓ Выполнить";
   $("#file-clear").classList.add("hidden");
   $("#run-msg").textContent = hint || "";
 }
 
-// ---------- выполнение (единая карточка) ----------
+// ---------- выполнение ----------
 async function runCommand() {
   const msg = $("#run-msg");
   const cmdInput = $("#command-input");
   const content = $("#file-content").value;
 
-  // ФАЙЛ: контент заполнен (из буфера)
   if (content.trim()) {
     if (!filePathHidden) { msg.textContent = "файл без пути — вставь @file из буфера"; return; }
     msg.textContent = "…";
@@ -470,7 +455,6 @@ async function runCommand() {
     return;
   }
 
-  // КОМАНДА
   const raw = cmdInput.value.trim();
   if (!raw) { msg.textContent = "пусто"; return; }
   msg.textContent = "…";
@@ -478,7 +462,7 @@ async function runCommand() {
   msg.textContent = r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
   if (r.ok) {
     cmdInput.value = "";
-    autoGrow(cmdInput);          // сброс высоты при очистке
+    autoGrow(cmdInput);
   }
   renderHistory();
   pollState();
@@ -503,9 +487,6 @@ $("#btn-clip").onclick = async () => {
     const text = await navigator.clipboard.readText();
     const trimmed = text.trim();
 
-    // Явное распознавание @file — ДО общего fallback'а. Иначе «@file C:\path»
-    // без тела уйдёт в #command-input как команда и сервер ответит
-    // 422 data_block («@file-блоки данных — доставка в этапе 3»).
     if (/^@file\b/i.test(trimmed)) {
       const lines = trimmed.split(/\r?\n/);
       const firstLine = lines[0];
@@ -524,7 +505,6 @@ $("#btn-clip").onclick = async () => {
       return;
     }
 
-    // Не @file: если были в file-режиме — выходим и заполняем как команду.
     if (filePathHidden) exitFileMode();
     const line = trimmed.split("\n").map((s) => s.trim())
       .find((s) => /^@[a-z0-9_]+\s/i.test(s)) || trimmed;
@@ -539,36 +519,24 @@ $("#btn-clip").onclick = async () => {
 $("#file-clear").onclick = () => exitFileMode("файл отменён");
 
 // ---------- BYPASS ----------
-// v36: три кнопки — Отмена / Включить / Выключить.
-// Раньше «Активировать» и «Выключить» были взаимоисключающими (одна скрывалась,
-// когда показывалась другая), из-за чего нельзя было переключить soft↔full
-// без предварительного отключения. Теперь:
-//  - «Отмена» — всегда видна, закрывает модалку ничего не меняя;
-//  - «Включить BYPASS» — всегда видна, применяет текущий выбор radio/checkbox
-//    (в т.ч. повторно — для перехода soft→full / full→soft);
-//  - «Выключить BYPASS» — видна только когда BYPASS активен.
 function showBypassModal(cur) {
   const ov = $("#bypass-overlay");
   ov.classList.remove("hidden");
   ov.style.display = "flex";
   const active = !!(cur && cur.active);
 
-  // предзаполнение элементов текущим состоянием
   if (active) {
     const lvl = document.querySelector(`input[name="bypass-level"][value="${cur.level}"]`);
     if (lvl) lvl.checked = true;
-    // v36: prod_ok осмыслен только для full. При soft всегда off.
     $("#bypass-prod").checked = (cur.level === "full") && !!cur.prod_ok;
   } else {
     const soft = document.querySelector('input[name="bypass-level"][value="soft"]');
     if (soft) soft.checked = true;
     $("#bypass-prod").checked = false;
   }
-  // radio full → показать чекбокс prod
   $("#full-prod-row").classList.toggle("hidden",
       document.querySelector('input[name="bypass-level"]:checked').value !== "full");
 
-  // «Выключить BYPASS» — только при активном режиме
   $("#btn-bypass-off").classList.toggle("hidden", !active);
 }
 
@@ -581,15 +549,10 @@ function hideBypassModal() {
 $("#btn-bypass").onclick = () => showBypassModal(window._bypassState);
 $("#btn-bypass-cancel").onclick = hideBypassModal;
 
-// v36: «Включить BYPASS» — применяет текущий выбор. Если BYPASS уже активен
-// с другим уровнем, сервер перезапишет состояние (bypass.on() сбрасывает
-// counter и started, ставит новый level/prod_ok).
 $("#btn-bypass-on").onclick = async () => {
   const level = document.querySelector('input[name="bypass-level"]:checked').value;
   const prodOk = $("#bypass-prod").checked;
   if (level === "full" && !prodOk) {
-    // FULL без prod_ok — работаем, но подтверждаем намерение: модель может
-    // быть на prod-целях — отказываемся в диалоге, если не отмечен prod
     if (!confirm("FULL без prod_ok: destructive на prod-целях всё равно потребует пин.\nПродолжить?")) return;
   } else if (level === "full" && prodOk) {
     if (!confirm("FULL + prod_ok: полная автономия, включая destructive и prod-цели.\nАктивировать?")) return;
@@ -604,12 +567,9 @@ $("#btn-bypass-off").onclick = async () => {
   pollState();
 };
 
-// radio full ↔ soft: показать/скрыть prod-чекбокс
 document.querySelectorAll('input[name="bypass-level"]').forEach((r) => {
   r.onchange = () => {
     $("#full-prod-row").classList.toggle("hidden", r.value !== "full");
-    // v36: переключение на soft немедленно снимает prod-чекбокс —
-    // в soft он не имеет смысла (destructive/prod идут через карточку).
     if (r.value === "soft") $("#bypass-prod").checked = false;
   };
 });
@@ -665,7 +625,6 @@ bootstrap();
 setInterval(bootstrap, 5000);
 setInterval(pollState, 1000);
 
-// история: троттлинг 5с + поиск + очистка
 if ($("#hist-q") && $("#btn-hclear")) {
   setInterval(() => {
     const now = Date.now();
@@ -685,8 +644,6 @@ if ($("#hist-q") && $("#btn-hclear")) {
   renderHistory();
 }
 
-
-// статистика: сброс счётчиков
 $("#btn-stats-reset").onclick = async () => {
   await api("POST", "/api/stats/reset");
   pollState();

@@ -70,8 +70,12 @@ ctx = RuntimeCtx()
 
 # ================================ EventBus ====================================
 class EventBus:
-    """Outbox событий для подписчиков (SSE-legacy + SW-поллинг events_since)."""
-    def __init__(self, capacity: int = 2000):
+    """Outbox событий для подписчиков (SSE-legacy + SW-поллинг events_since).
+
+    capacity=10000 — запас на ~4 часа непрерывной активности. Раньше было
+    2000 (~50 мин). Если SW/вкладка отстаёт дольше — старые события вытесняются
+    из буфера и клиент их молча теряет (since возвращает то, что осталось)."""
+    def __init__(self, capacity: int = 10000):
         self._events: list[tuple[int, dict]] = []
         self._next_id = 1
         self._lock = threading.Lock()
