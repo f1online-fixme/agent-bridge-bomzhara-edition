@@ -1,14 +1,9 @@
-/* v17.3: обработчик grabLast — по клику из popup извлекает последнюю
-   команду из код-блока в последнем сообщении ассистента и отправляет на
-   мост БЕЗ проверок lastHash и recentCmds (принудительный подхват).
-   v17.2: автоотправка RUNNING восстановлена.
-   v17: jobs-команды не дедуплицируются recentCmds.
-   v16: фильтр декоративных символов вне кавычек.
-   v15: адресная доставка событий, динамическая реакция на popup.
-   v14: автоотправка в BYPASS full для синхронных ответов /ext/exec.
-   v13: подхват команд ТОЛЬКО из код-блоков.
-   v12: 4 адаптера, popup-переключатели, push-поллинг, FULL-автоотправка. */
-console.log("[bridge-ext] content v17.3", location.hostname);
+/* v17.8:
+   1. ChatGPT: lastMsg() получил fallbacks на div.group и .markdown.
+   2. ChatGPT: blocks() теперь ищет не только pre/code, но и div с классом 
+      whitespace-pre (Plain text-блоки ChatGPT).
+   3. Динамическая обработка TEXTAREA в fillInput (v17.7). */
+console.log("[bridge-ext] content v17.8", location.hostname);
 
 const ADAPTERS = {
   "chat.z.ai": {
@@ -26,10 +21,10 @@ const ADAPTERS = {
           .trim());
       return [...legacy, ...codemirror].filter(Boolean);
     },
-    input: () => document.querySelector("#chat-input"),
+    input: () => document.querySelector("#chat-input") || document.querySelector("textarea"),
     kind: "textarea",
     send: () => {
-      const ta = document.querySelector("#chat-input");
+      const ta = document.querySelector("#chat-input") || document.querySelector("textarea");
       if (!ta) return false;
       ta.focus();
       ta.dispatchEvent(new KeyboardEvent("keydown", {
@@ -40,26 +35,85 @@ const ADAPTERS = {
   },
   "chatgpt.com": {
     name: "gpt",
-    lastMsg: () => [...document.querySelectorAll('[data-message-author-role="assistant"]')].pop() || null,
+    lastMsg: () => {
+      // 1. Стандартные контейнеры
+      let els = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+      if (els.length) return els.pop();
+      
+      els = [...document.querySelectorAll('article[data-testid^="conversation-turn-"]')];
+      if (els.length) return els.pop();
+
+      els = [...document.querySelectorAll('div[data-testid^="conversation-turn-"]')];
+      if (els.length) return els.pop();
+      
+      // 2. Группы сообщений (новая вёрстка ChatGPT)
+      els = [...document.querySelectorAll('.group, .markdown')];
+      if (els.length) return els.pop();
+      
+      // 3. Якорный метод: ищем код-блок и поднимаемся вверх
+      const codeBlocks = [...document.querySelectorAll('[data-code-block="true"], pre, .whitespace-pre')];
+      if (codeBlocks.length) {
+          const lastBlock = codeBlocks.pop();
+          return lastBlock.closest('article, [data-testid^="conversation-turn-"], [data-message-author-role], .markdown, .group') || lastBlock.parentElement;
+      }
+
+      return null;
+    },
     blocks: (el) => {
+      // 1. data-code-block
+      const dataBlocks = [...el.querySelectorAll('[data-code-block="true"] pre')]
+        .map((p) => (p.textContent || "").trim())
+        .filter(Boolean);
+      if (dataBlocks.length) return dataBlocks;
+
+      // 2. CodeMirror
       const cm = [...el.querySelectorAll(".cm-content")]
         .map((c) => (c.textContent || "").trim())
         .filter(Boolean);
       if (cm.length) return cm;
-      return [...el.querySelectorAll("pre code")].map((c) => (c.textContent || "").trim()).filter(Boolean);
+
+      // 3. Обычный pre code
+      const preCode = [...el.querySelectorAll("pre code")]
+        .map((c) => (c.textContent || "").trim())
+        .filter(Boolean);
+      if (preCode.length) return preCode;
+
+      // 4. Просто pre
+      const pre = [...el.querySelectorAll("pre")]
+        .map((p) => (p.textContent || "").trim())
+        .filter(Boolean);
+      if (pre.length) return pre;
+
+      // 5. Plain text (ChatGPT теперь рендерит простой текст как div с whitespace-pre)
+      const plainText = [...el.querySelectorAll('div[class*="whitespace-pre"]')]
+        .map((d) => (d.textContent || "").trim())
+        .filter(Boolean);
+      if (plainText.length) return plainText;
+
+      // 6. Просто code
+      return [...el.querySelectorAll("code")].map((c) => (c.textContent || "").trim()).filter(Boolean);
     },
-    input: () => document.querySelector("#prompt-textarea"),
+    input: () => 
+      document.querySelector("#prompt-textarea") || 
+      document.querySelector('div[contenteditable="true"]') || 
+      document.querySelector('textarea[data-id="root"]') ||
+      document.querySelector('textarea'),
     kind: "contenteditable",
     send: () => {
       const btn = document.querySelector('[data-testid="send-button"]') ||
-                  document.querySelector('button[aria-label="Send prompt"]');
+                  document.querySelector('button[aria-label="Send prompt"]') ||
+                  document.querySelector('button[aria-label="Send message"]') ||
+                  document.querySelector('button[aria-label="Отправить"]') ||
+                  document.querySelector('button[aria-label="Отправить сообщение"]');
       if (btn && !btn.disabled) { btn.click(); return true; }
-      const ta = document.querySelector("#prompt-textarea");
+      
+      const ta = document.querySelector("#prompt-textarea") || document.querySelector('div[contenteditable="true"]');
       if (!ta) return false;
       ta.focus();
-      const ok = document.execCommand("selectAll", false, null)
-              && document.execCommand("insertParagraph", false, null);
-      return ok;
+      ta.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+      }));
+      return true;
     },
   },
   "chat.qwen.ai": {
@@ -82,10 +136,14 @@ const ADAPTERS = {
       }
       return out;
     },
-    input: () => document.querySelector("textarea[class*='message-input']") || document.querySelector("textarea"),
+    input: () => 
+      document.querySelector("textarea[class*='message-input']") || 
+      document.querySelector('div[contenteditable="true"]') ||
+      document.querySelector('.ProseMirror') ||
+      document.querySelector("textarea"),
     kind: "textarea",
     send: () => {
-      const ta = document.querySelector("textarea[class*='message-input']") || document.querySelector("textarea");
+      const ta = document.querySelector("textarea[class*='message-input']") || document.querySelector('div[contenteditable="true"]') || document.querySelector("textarea");
       if (!ta) return false;
       ta.focus();
       ta.dispatchEvent(new KeyboardEvent("keydown", {
@@ -222,19 +280,25 @@ else {
     function fillInput(el, text) {
       if (!el) return false;
       try {
-        if (ADAPTER.kind === "textarea") {
+        const isTextarea = el.tagName === "TEXTAREA";
+        if (isTextarea) {
           const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
           setter.call(el, text);
           el.dispatchEvent(new Event("input", { bubbles: true }));
-          return true;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          el.focus();
+          const ok = document.execCommand("selectAll", false, null)
+                  && document.execCommand("insertText", false, text);
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text, inputType: "insertText" }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          el.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+          if (!ok) {
+            console.warn("[bridge-ext] вставка не взята редактором — отчёт в консоли:\n" + text);
+            return false;
+          }
         }
-        el.focus();
-        const ok = document.execCommand("selectAll", false, null)
-                && document.execCommand("insertText", false, text);
-        el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
-        if (ok) return true;
-        console.warn("[bridge-ext] вставка не взята редактором — отчёт в консоли:\n" + text);
-        return false;
+        return true;
       } catch (e) {
         console.warn("[bridge-ext] fillInput error:", e.message);
         return false;
@@ -302,26 +366,11 @@ else {
       for (const b of blocks) {
         const body = normalize(b);
         if (!body) continue;
-        if (body.startsWith("@file ")) {
-          console.log("[bridge-ext] блок отброшен: @file-канал (только панель)");
-          continue;
-        }
-        if (/^@[a-z0-9_]+\(/i.test(body)) {
-          console.log("[bridge-ext] блок отброшен: декоратор @name(...)");
-          continue;
-        }
-        if (hasDecorativeOutsideQuotes(body)) {
-          console.log("[bridge-ext] блок отброшен: декоративные символы → ← ✓ ✗ ⚠ вне кавычек");
-          continue;
-        }
-        if (/;\s*$/.test(body)) {
-          console.log("[bridge-ext] блок отброшен: заканчивается на ';' (похоже на пояснение)");
-          continue;
-        }
-        if (body.length > 8000) {
-          console.log("[bridge-ext] блок отброшен: > 8000 символов");
-          continue;
-        }
+        if (body.startsWith("@file ")) continue;
+        if (/^@[a-z0-9_]+\(/i.test(body)) continue;
+        if (hasDecorativeOutsideQuotes(body)) continue;
+        if (/;\s*$/.test(body)) continue;
+        if (body.length > 8000) continue;
         out.push({ kind: "cmd", body });
       }
 
@@ -405,19 +454,34 @@ else {
       if (busy || !ADAPTER) return;
       if (window.__BRIDGE_DISABLED__) return;
       if (ADAPTER.generating && ADAPTER.generating()) { stableTicks = 0; return; }
+      
       const msg = ADAPTER.lastMsg();
-      if (!msg) return;
-      const t = msg.innerText || "";
-      stableTicks = (t === prevText) ? stableTicks + 1 : 0;
-      prevText = t;
+      if (!msg) {
+          if (!window.__warned_lastMsg) {
+              console.warn("[bridge-ext] lastMsg = null! DOM не найден. Проверьте селекторы.");
+              window.__warned_lastMsg = true;
+          }
+          return;
+      }
+      window.__warned_lastMsg = false;
+
+      const blocks = extractCommands(msg);
+      if (!blocks.length) {
+          stableTicks = 0;
+          prevText = "";
+          return;
+      }
+      
+      const body = blocks[blocks.length - 1].body;
+      
+      stableTicks = (body === prevText) ? stableTicks + 1 : 0;
+      prevText = body;
+      
       if (stableTicks < STABLE_TICKS) return;
-      const h = hash(t);
+      
+      const h = hash(body);
       if (h === lastHash) return;
       lastHash = h;
-      const blocks = extractCommands(msg);
-      if (!blocks.length) return;
-      if (blocks.length > 1) console.warn("[bridge-ext] несколько блоков, отправляю последний");
-      const body = blocks[blocks.length - 1].body;
 
       const jobs = isJobsCommand(body);
       const prevTs = recentCmds.get(body);
@@ -513,11 +577,6 @@ else {
         }).catch(() => {});
         return;
       }
-      // v17.3: принудительный подхват последней команды из активной вкладки.
-      // Игнорирует lastHash и recentCmds — пользователь нажал кнопку в popup
-      // осознанно, значит отправляем. Нужен для случая, когда сообщение уже
-      // прошло поллер и было отброшено по дедупу, а пользователь хочет
-      // «переиграть» подхват без F5.
       if (msg.type === "grabLast") {
         if (window.__BRIDGE_DISABLED__) {
           sendResponse({ ok: false, reason: "адаптер выключен в popup" });
@@ -539,10 +598,7 @@ else {
             return true;
           }
           const body = blocks[blocks.length - 1].body;
-          const t = m.innerText || "";
-          const h = hash(t);
-          // обновляем дедуп-состояние: следующий обычный тик поллера не
-          // должен повторно отправить ту же команду
+          const h = hash(body);
           lastHash = h;
           lastCmdEl = m; lastCmdBody = body;
           recentCmds.set(body, Date.now());
@@ -552,7 +608,7 @@ else {
         } catch (e) {
           sendResponse({ ok: false, reason: e.message });
         }
-        return true;   // sendResponse асинхронный (для ветки busy/ошибок — sync, но true безопасен)
+        return true;
       }
     });
   } // end if ADAPTER

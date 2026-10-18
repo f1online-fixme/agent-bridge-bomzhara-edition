@@ -56,4 +56,12 @@ def test_clean_strips_progress_bar_lines():
     assert lines == ["result1", "Unregister-ScheduledTask ... -Confirm:$false", "cleanup done"]    
     
 def test_guess_none_ps_prompt():
-    assert guess_prompt("PS C:\\Users\\me> ") is None    
+    assert guess_prompt("PS C:\\Users\\me> ") is None
+
+def test_clean_strips_marker_glued_to_output():
+    """v0.5.6: маркер должен удаляться, даже если он приклеен к выводу.
+    Такое бывает с curl, который не ставит \\n в конце."""
+    from server.terminal.marker import clean_output
+    piece = '[{".id":"*1","address":"192.168.88.6/24"}]__RDY_662dd32cf9c3ab28_0__\nBRIDGE> '
+    result = clean_output(piece, "curl -sk -u 'admin:admin' http://192.168.88.6/rest/ip/address")
+    assert result == ['[{".id":"*1","address":"192.168.88.6/24"}]']    

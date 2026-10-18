@@ -1,8 +1,10 @@
 """Секреты: {{alias}} → значение. Подстановка только в момент исполнения,
 маскирование — во всём, что уходит в журнал/через API.
 
-Allowlist символов значения: токены, пароли, IP, URL — да; backslash и
-кавычки — НЕТ (ошибка при загрузке конфига, не в рантайме).
+v0.5.8: resolve() теперь возвращает (текст, set[aliases]). mask() принимает
+необязательный aliases: маскирует только указанные секреты (контекстное
+маскирование). Это фиксит баг, когда пароль от одной цели маскировал
+цифры/слова в выводе команды для другой цели.
 """
 from __future__ import annotations
 
@@ -12,12 +14,7 @@ from pathlib import Path
 import yaml
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z0-9_]+)\s*\}\}")
-_VALUE_RE = re.compile(r"^[A-Za-z0-9._@:/\-+~=]+$")
-# Намеренно не допускаем \ " ' ` $ ( ) { } [ ] < > | & ; пробелы и переводы строк:
-# значение секрета попадает в rewritten-команду как данные, и любой из этих
-# символов может вырваться из обёртки. Пути к ssh-ключам задавай в hosts.yaml
-# через identity, а не через {{alias}}.
-_MASK_MIN_LEN = 8
+_VALUE_RE = re.compile(r"^[A-Za-z0-9._@:/\-+~=$]+$")
 
 
 class SecretError(ValueError):
@@ -40,12 +37,21 @@ class SecretVault:
             if name not in self._values:
                 raise SecretError(f"неизвестный алиас секрета: {{{{{name}}}}}")
 
-    def resolve(self, text: str) -> str:
+    def resolve(self, text: str) -> tuple[str, set[str]]:
         self.check(text)
-        return _PLACEHOLDER_RE.sub(lambda m: self._values[m.group(1)], text)
+        used = set(_PLACEHOLDER_RE.findall(text))
+        resolved = _PLACEHOLDER_RE.sub(lambda m: self._values[m.group(1)], text)
+        return resolved, used
 
-    def mask(self, text: str) -> str:
+    def mask(self, text: str, aliases: set[str] | None = None) -> str:
+        """Если aliases передан — маскирует только их.
+        Если aliases is None — маскирует все (обратная совместимость)."""
         for name, v in self._values.items():
-            if v and v in text:
-                text = text.replace(v, "{{" + name + "}}")
+            if not v:
+                continue
+            if aliases is not None and name not in aliases:
+                continue
+            # lookarounds не дают зацепить подстроку внутри слова/числа
+            pattern = r"(?<![a-zA-Z0-9_&<>])" + re.escape(v) + r"(?![a-zA-Z0-9_])"
+            text = re.sub(pattern, "{{" + name + "}}", text)
         return text

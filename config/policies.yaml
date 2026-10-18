@@ -1,5 +1,5 @@
 scopes:
-  vps:           { read_only: auto, reversible: confirm,     destructive: confirm_id, system: confirm_id }
+  vps:           { read_only: auto, reversible: confirm, destructive: confirm_id, system: confirm_id }
   windows-local: { read_only: auto, reversible: confirm_id, destructive: confirm_id, system: confirm_id }
-tag_overlays:      # могут только повышать строгость
+tag_overlays: # могут только повышать строгость
   prod: { reversible: confirm_id, destructive: confirm_id, system: confirm_id }

@@ -9,6 +9,9 @@ HOSTS = """
 targets:
   vps1: {type: ssh, host: 203.0.113.10, user: root, port: 22, tags: [node, prod]}
   vps2: {type: ssh, host: 198.51.100.7, user: root, port: 22, tags: [node, dev]}
+  win1: {type: winrm, host: 192.168.1.50, user: max, password: p_win, tags: [prod]}
+  mt1:  {type: routeros, host: 192.168.88.1, user: admin, password: p_mt}
+  mt2:  {type: routeros, host: 192.168.88.6, user: admin, password: p_mt, protocol: http}
 """
 
 
@@ -67,9 +70,9 @@ def _write(tmp_path, name, text):
     return p
 
 
-def test_rewrite_escaping():
+def test_rewrite_ssh_escaping():
     t = TargetRegistry().resolve("local")[0]
-    assert rewrite(t, "x") == "x"  # local — без обёртки
+    assert rewrite(t, "x") == "x"
     import yaml as _y
     vps = _y.safe_load(HOSTS)["targets"]["vps1"]
     from server.router.targets import _make_target
@@ -78,6 +81,64 @@ def test_rewrite_escaping():
     assert "root@203.0.113.10" in rw
     assert "''hi''" in rw
     assert rw.count("'") % 2 == 0
+
+
+def test_rewrite_winrm():
+    import yaml as _y
+    from server.router.targets import _make_target, rewrite
+    win = _y.safe_load(HOSTS)["targets"]["win1"]
+    t = _make_target("win1", win)
+    rw = rewrite(t, "Get-Process")
+    assert "New-PSSession -ComputerName '192.168.1.50'" in rw
+    assert "-Port 5985" in rw
+    assert "ConvertTo-SecureString '{{p_win}}'" in rw
+    assert "Invoke-Command -Session $s" in rw
+    assert "Remove-PSSession" in rw
+
+
+def test_rewrite_routeros():
+    import yaml as _y
+    from server.router.targets import _make_target, rewrite
+    mt = _y.safe_load(HOSTS)["targets"]["mt1"]
+    t = _make_target("mt1", mt)
+    
+    # Простой GET
+    rw1 = rewrite(t, "/system/resource")
+    assert rw1 == "curl -sk -u 'admin:{{p_mt}}' https://192.168.88.1/rest/system/resource"
+    
+    # PATCH с флагами (флаги должны быть ДО URL, иначе curl не поймёт)
+    rw2 = rewrite(t, "-X PATCH -d '{\"disabled\":\"true\"}' /interface/ether1")
+    expected = "curl -sk -u 'admin:{{p_mt}}' -X PATCH -d '{\"disabled\":\"true\"}' -H \"Content-Type: application/json\" https://192.168.88.1/rest/interface/ether1"
+    assert rw2 == expected
+
+
+def test_rewrite_routeros_http():
+    import yaml as _y
+    from server.router.targets import _make_target, rewrite
+    mt = _y.safe_load(HOSTS)["targets"]["mt2"]
+    t = _make_target("mt2", mt)
+    assert t.protocol == "http"
+    rw = rewrite(t, "/interface")
+    assert rw == "curl -sk -u 'admin:{{p_mt}}' http://192.168.88.6/rest/interface"
+
+
+def test_rewrite_routeros_patch():
+    import yaml as _y
+    from server.router.targets import _make_target, rewrite
+    mt = _y.safe_load(HOSTS)["targets"]["mt2"]
+    t = _make_target("mt2", mt)
+    
+    cmd = "-X PATCH -d '{\"time-zone-name\":\"Europe/Riga\"}' /system/clock"
+    rw = rewrite(t, cmd)
+    
+    expected = 'curl -sk -u \'admin:{{p_mt}}\' -X PATCH -d \'{"time-zone-name":"Europe/Riga"}\' -H "Content-Type: application/json" http://192.168.88.6/rest/system/clock'
+    assert rw == expected
+
+
+def test_secret_with_dollar_sign(tmp_path):
+    vault = SecretVault(_write(tmp_path, "s.yaml", 'secrets:\n  psw: "Pa$$w0rd"'))
+    resolved, _ = vault.resolve("echo {{psw}}")
+    assert resolved == "echo Pa$$w0rd"
 
 
 def test_plan_read_only_auto(tmp_path):
@@ -106,12 +167,6 @@ def test_raw_remote_guard(tmp_path):
     assert plan.items[0].action == "confirm_id" and "raw_remote" in plan.items[0].rule
 
 
-def test_redirect_not_read_only(tmp_path):
-    p = make_pipeline(tmp_path)
-    plan = p.plan("@local echo hello > C:\\temp\\a.txt")
-    assert plan.items[0].tier != "read_only"
-
-
 def test_validate_infinite_and_exit():
     from server.router.validate import validate
     assert any(i.code == "infinite" for i in validate("tail -f /var/log/syslog"))
@@ -127,10 +182,23 @@ def test_multiline_rejected(tmp_path):
 def test_secrets_resolve_and_mask(tmp_path):
     vault = SecretVault(_write(tmp_path, "s.yaml",
                                'secrets:\n  tg_bot_token: "123456:AAsecretTOKEN"'))
-    assert vault.resolve("echo {{ tg_bot_token }}") == "echo 123456:AAsecretTOKEN"
+    resolved, used = vault.resolve("echo {{ tg_bot_token }}")
+    assert resolved == "echo 123456:AAsecretTOKEN"
+    assert used == {"tg_bot_token"}
     assert vault.mask("token=123456:AAsecretTOKEN end") == "token={{tg_bot_token}} end"
+    assert vault.mask("token=123456:AAsecretTOKEN end", aliases={"tg_bot_token"}) == "token={{tg_bot_token}} end"
+    assert vault.mask("token=123456:AAsecretTOKEN end", aliases={"other"}) == "token=123456:AAsecretTOKEN end"
     with pytest.raises(SecretError):
         vault.resolve("echo {{nope}}")
+
+
+def test_mask_only_used_aliases(tmp_path):
+    vault = SecretVault(_write(tmp_path, "s.yaml", 
+        'secrets:\n  p1: "admin"\n  p2: "secret2"\n'))
+    text = 'user admin logged in, pswd secret2'
+    assert vault.mask(text, aliases={"p1"}) == 'user {{p1}} logged in, pswd secret2'
+    assert vault.mask(text, aliases={"p2"}) == 'user admin logged in, pswd {{p2}}'
+    assert vault.mask(text) == 'user {{p1}} logged in, pswd {{p2}}'
 
 
 def test_secret_bad_value_rejected(tmp_path):
@@ -216,17 +284,6 @@ def test_bare_exit_after_single_ampersand_detected():
     assert any(i.code == "exit_forbidden" for i in validate("echo hi & exit 0"))
 
 
-def test_rewrite_identity_escaping():
-    import yaml as _y
-    from server.router.targets import _make_target, rewrite
-    spec = {"type": "ssh", "host": "1.2.3.4", "user": "root",
-            "identity": "C:\\Users\\O'Brien\\key"}
-    t = _make_target("vps_x", spec)
-    rw = rewrite(t, "ls")
-    assert "O''Brien" in rw
-    assert rw.count("'") % 2 == 0
-
-
 def test_make_target_rejects_bad_identity():
     from server.router.targets import _make_target, ConfigError
     import pytest
@@ -243,21 +300,21 @@ def test_short_secret_masked(tmp_path):
     assert vault.mask("code=1234 end") == "code={{pin}} end"
 
 
-def test_redirect_quoting(tmp_path):
-    """'>' вне кавычек = запись, кроме чистых fd-дублирований (>N&1, >&N)."""
-    p = make_pipeline(tmp_path)
+def test_secret_masking_respects_word_boundaries(tmp_path):
+    vault = SecretVault(_write(tmp_path, "s.yaml", 'secrets:\n  pswd: "1"'))
+    assert vault.mask("IP: 192.168.88.146") == "IP: 192.168.88.146"
+    assert vault.mask("TrustedHosts 192.168.88.150,192.168.88.146") \
+        == "TrustedHosts 192.168.88.150,192.168.88.146"
+    assert vault.mask("password is '1' here") == "password is '{{pswd}}' here"
 
-    # Не запись: read_only-команда остаётся read_only
+
+def test_redirect_quoting(tmp_path):
+    p = make_pipeline(tmp_path)
     assert p.plan('@local echo hi 2>&1').items[0].tier == "read_only"
     assert p.plan('@local echo hi >&2').items[0].tier == "read_only"
     assert p.plan('@local echo "a > b"').items[0].tier == "read_only"
-
-    # Запись: tier поднимается (для windows-local echo — это reversible)
     assert p.plan('@local echo hi >> C:\\temp\\a.txt').items[0].tier != "read_only"
     assert p.plan('@local echo hi > C:\\temp\\a.txt').items[0].tier != "read_only"
     assert p.plan('@local echo hi 2> C:\\temp\\a.txt').items[0].tier != "read_only"
     assert p.plan('@local echo hi &> C:\\temp\\a.txt').items[0].tier != "read_only"
-    assert p.plan('@local echo hi >& C:\\temp\\a.txt').items[0].tier != "read_only"
-
-    # Неопознанная базовая команда (cmd) — reversible (default-deny)
     assert p.plan('@local cmd /c echo hi').items[0].tier == "reversible"

@@ -7,14 +7,9 @@
 Модуль не импортирует FastAPI на уровне модуля. Контекст `ctx` заполняется
 в lifespan из server/main.py. Роуты из main.py читают состояние через `ctx.*`.
 
-v0.4.5:
-- _publish_exec_done_if_terminal формирует reply_text САМ, а не принимает
-  снаружи. Раньше был race: handle_jobs формировал pending-reply (RUNNING),
-  звал publish, но к моменту вызова rec.state уже мог стать DONE → функция
-  публиковала exec_done, внутри которого был RUNNING-заголовок, и content.js
-  его не автоотправлял. Теперь reply формируется ПОСЛЕ проверки terminal.
-- handle_jobs(op=wait) при уже-терминальном состоянии пишет журнал
-  (event=jobs_wait_terminal_already) — раньше была дырка в аудите.
+v0.5.8:
+- Контекстное маскирование секретов (через used_aliases в ExecRecord).
+- Возвращены полные Pydantic-модели, execute, bypass_allows, handle_jobs.
 """
 from __future__ import annotations
 
@@ -41,7 +36,7 @@ from server.state.runner import TERMINAL_STATES, ExecRunner
 from server.state.store import ApprovalStore
 from server.terminal.session import TerminalSession
 
-# ============================== Контекст приложения ==========================
+
 class RuntimeCtx:
     def __init__(self):
         self.cfg = None
@@ -59,22 +54,14 @@ class RuntimeCtx:
         self.bypass = None
         self.history = None
         self.all_queue = None
-        # v0.4.5-fix: exec_done_published через __init__, а не field() —
-        # RuntimeCtx не @dataclass, field(default_factory=...) вернул бы
-        # объект Field, у которого нет метода .add().
         self.exec_done_published = set()
 
 
 ctx = RuntimeCtx()
 
 
-# ================================ EventBus ====================================
 class EventBus:
-    """Outbox событий для подписчиков (SSE-legacy + SW-поллинг events_since).
-
-    capacity=10000 — запас на ~4 часа непрерывной активности. Раньше было
-    2000 (~50 мин). Если SW/вкладка отстаёт дольше — старые события вытесняются
-    из буфера и клиент их молча теряет (since возвращает то, что осталось)."""
+    """Outbox событий для подписчиков (SSE-legacy + SW-поллинг events_since)."""
     def __init__(self, capacity: int = 10000):
         self._events: list[tuple[int, dict]] = []
         self._next_id = 1
@@ -101,12 +88,7 @@ class EventBus:
         self._event.clear()
 
 
-# =============================== BypassState ==================================
 class BypassState:
-    """Режим BYPASS: команды без подтверждений.
-    soft — всё авто, отчёты ждут Enter оператора (destructive/prod — карточка без пина).
-    full — полная автономия: авто-отправка отчётов в чат.
-    counter — только для отображения оператору. НИЧЕГО не останавливает."""
     def __init__(self):
         self.active = False
         self.level = "off"
@@ -117,10 +99,6 @@ class BypassState:
     def on(self, level: str, prod_ok: bool) -> None:
         self.active = True
         self.level = level
-        # v0.4.6: prod_ok имеет смысл ТОЛЬКО для full. В soft подтверждение
-        # destructive/prod-команд делается карточкой (без пина) — там prod_ok
-        # ничего не разрешает. Форсим False, чтобы UI и журнал не путали
-        # "soft" и "soft+prod".
         self.prod_ok = prod_ok if level == "full" else False
         self.started = time.time()
         self.counter = 0
@@ -135,9 +113,7 @@ class BypassState:
         self.counter += 1
 
 
-# ================================= History ====================================
 class History:
-    """История команд для панели: append-only JSONL + in-memory хвост."""
     def __init__(self, log_dir: Path, capacity: int = 500):
         self._path = log_dir / "history.jsonl"
         self._cap = capacity
@@ -185,9 +161,7 @@ class History:
             self._items = []
 
 
-# ================================= AllQueue ===================================
 class AllQueue:
-    """Последовательное исполнение @all-планов. Один активный прогон."""
     def __init__(self):
         self._lock = asyncio.Lock()
 
@@ -198,7 +172,7 @@ class AllQueue:
             runner: ExecRunner = ctx.runner
             for item in plan.items:
                 try:
-                    command = vault.resolve(item.rewritten)
+                    command, used = vault.resolve(item.rewritten)
                 except SecretError as e:
                     results.append({"target": item.target_name, "error": str(e)})
                     continue
@@ -209,7 +183,7 @@ class AllQueue:
                     results.append({"target": item.target_name,
                                     "error": "shell-сессия мертва — нужен перезапуск сервера"})
                     break
-                exec_id = runner.start(command, raw=plan.raw)
+                exec_id = runner.start(command, raw=plan.raw, used_aliases=used)
                 if ctx.bypass.active:
                     ctx.bypass.tick()
                 ctx.journal.append({"event": "route", "exec_id": exec_id,
@@ -229,7 +203,6 @@ class AllQueue:
             return results
 
 
-# ============================== Pydantic-модели ===============================
 class StatsResetRequest(BaseModel):
     pass
 
@@ -293,7 +266,6 @@ class ExtFileRequest(BaseModel):
     url: str = Field(default="", max_length=500)
 
 
-# ====================== Файловые карточки (валидация + create) ===============
 _ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 _BAD_PATH_CHARS = set('<>"|?*\x00')
 
@@ -303,8 +275,6 @@ class FileValidationError(Exception):
 
 
 def _create_file_approval(path: str, content: str, source: str | None = None):
-    """Общая валидация пути + создание карточки подтверждения для доставки
-    файла — /api/file и /ext/file делали это дословно одинаково."""
     p = path.strip().strip('"')
     if _BAD_PATH_CHARS.intersection(p) or not _ABS_PATH_RE.match(p):
         raise FileValidationError(f"нужен абсолютный путь без спецсимволов: {p}")
@@ -334,10 +304,10 @@ def _create_file_approval(path: str, content: str, source: str | None = None):
     return ap
 
 
-# ========================== Представление и форматирование ====================
 def rec_view(r, vault: SecretVault) -> dict:
+    # v0.5.8: маскируем только те секреты, что подставлены в эту команду
     return {
-        "id": r.id, "command": vault.mask(r.command), "state": r.state,
+        "id": r.id, "command": vault.mask(r.command, r.used_aliases), "state": r.state,
         "exit_code": r.exit_code, "prompt_hint": r.prompt_hint,
         "output_tail": r.output_tail,
         "created": r.created, "finished": r.finished,
@@ -345,8 +315,6 @@ def rec_view(r, vault: SecretVault) -> dict:
 
 
 def _chat_tail(output_tail: str) -> str:
-    """Единая обрезка вывода для показа в composer чата — голова+хвост с
-    индикацией объёма пропущенного."""
     out_cfg = ctx.cfg["output"]
     max_chars = out_cfg.get("chat_max_chars", 1500)
     head_chars = out_cfg.get("chat_head_chars", 700)
@@ -358,21 +326,16 @@ def _chat_tail(output_tail: str) -> str:
 
 
 def _short_cmd(command: str) -> str:
-    """Команда в ответе чата — одной строкой-отрывком."""
     limit = ctx.cfg["output"].get("chat_cmd_chars", 80)
     one = " ".join((command or "").split())
     return one if len(one) <= limit else one[:limit].rstrip() + " ..."
 
 
 def _format_chat_reply(target: str, command: str, exit_code, output_tail: str, ok: bool = True) -> str:
-    """Единое форматирование ответа в composer чата при завершении команды."""
     return f"❯ {_short_cmd(command)}\nexit {exit_code}\n─\n{_chat_tail(output_tail)}"
 
 
 def _format_terminal_reply(rec, view: dict) -> str:
-    """v0.4.5: сборка финального reply для exec_done. Используется в
-    _publish_exec_done_if_terminal — там reply формируется ПОСЛЕ проверки
-    rec.state, чтобы не протащить pending-заголовок RUNNING."""
     display_cmd = rec.raw or rec.command
     return (f"❯ {_short_cmd(display_cmd)}\n"
             f"exit {view['exit_code']}\n"
@@ -381,10 +344,6 @@ def _format_terminal_reply(rec, view: dict) -> str:
 
 def format_pending_reply(command: str, view: dict, exec_id: str,
                          waited_seconds: int) -> str:
-    """Формат ответа модели, когда команда НЕ завершилась за waited_seconds.
-
-    Показываем общее время с момента старта команды (rec.created), чтобы
-    модель понимала, «долго ли уже идёт». Различаем RUNNING и NEEDS_INPUT."""
     cmd_short = _short_cmd(command)
     tail = _chat_tail(view.get("output_tail") or "(нет вывода)")
     state = view.get("state") or "RUNNING"
@@ -421,7 +380,6 @@ def format_pending_reply(command: str, view: dict, exec_id: str,
     )
 
 
-# ============================ План и политика BYPASS ==========================
 def _raw_of(req: ExecRequest) -> str:
     from fastapi import HTTPException
     raw = req.raw.strip()
@@ -454,9 +412,6 @@ def is_destructive_item(item) -> bool:
 
 
 def bypass_allows(item) -> bool:
-    """Политика BYPASS: что исполняется без подтверждений.
-    soft: всё, кроме destructive и prod-целей.
-    full: всё; prod — только с prod_ok."""
     bp = ctx.bypass
     if not bp.active:
         return False
@@ -467,13 +422,11 @@ def bypass_allows(item) -> bool:
     return True
 
 
-# ================================== Execute ===================================
 async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
-    """Путь исполнения: resolve секретов → старт → журнал → ожидание."""
     from fastapi import HTTPException
     vault: SecretVault = ctx.vault
     try:
-        command = vault.resolve(item.rewritten)
+        command, used = vault.resolve(item.rewritten)
     except SecretError as e:
         raise HTTPException(422, str(e))
     runner: ExecRunner = ctx.runner
@@ -481,7 +434,8 @@ async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
         raise HTTPException(409, f"terminal busy: {runner.current_id}")
     if not ctx.session.is_alive():
         raise HTTPException(503, "shell-сессия мертва — нужен перезапуск сервера")
-    exec_id = runner.start(command, raw=raw)
+    
+    exec_id = runner.start(command, raw=raw, used_aliases=used)
     if ctx.bypass.active:
         ctx.bypass.tick()
     ctx.journal.append({
@@ -513,7 +467,6 @@ async def _wait_terminal(runner, exec_id: str, wait_seconds: int):
     return runner.records[exec_id]
 
 
-# ============================== ext-дедуп =====================================
 _ext_seen: "OrderedDict[tuple, None]" = OrderedDict()
 _ext_lock = threading.Lock()
 
@@ -529,8 +482,6 @@ def ext_dedup(msg_hash: str) -> bool:
     return False
 
 
-# ============================= jobs-команды ===================================
-# Синтаксис: @<любой-target> jobs <op> <exec_id> [arg...]
 _JOBS_RE = re.compile(
     r"^(?:@(?P<target>[a-z0-9_]+)\s+)?jobs\s+"
     r"(?P<op>status|wait|type|kill)\s+"
@@ -541,16 +492,10 @@ _JOBS_RE = re.compile(
 
 
 def is_jobs_command(raw: str) -> re.Match | None:
-    """Возвращает re.Match, если raw — валидная jobs-команда, иначе None."""
     return _JOBS_RE.match((raw or "").strip())
 
 
 def _jobs_status_reply(rec, exec_id: str, waited_seconds: int = 0):
-    """Формат ответа для jobs status / jobs wait.
-
-    Возвращает (view, reply). Для завершённой — формат chat_reply с raw
-    из rec.raw; для незавершённой — pending-формат.
-    """
     view = rec_view(rec, ctx.vault)
     display_cmd = rec.raw or rec.command
     if rec.state in TERMINAL_STATES:
@@ -561,14 +506,6 @@ def _jobs_status_reply(rec, exec_id: str, waited_seconds: int = 0):
 
 
 def _publish_exec_done_if_terminal(rec, adapter: str) -> bool:
-    """v0.4.5: публикует exec_done только если команда терминальна.
-
-    reply_text формируется ЗДЕСЬ — после проверки rec.state. Это устраняет
-    race: снаружи pending-reply мог быть сформирован до того, как rec.state
-    стал терминальным, и тогда exec_done уносил бы в шину RUNNING-заголовок.
-
-    Защита от дублей: ctx.exec_done_published.
-    """
     if rec.state not in TERMINAL_STATES:
         return False
     if rec.id in ctx.exec_done_published:
@@ -590,10 +527,6 @@ def _publish_exec_done_if_terminal(rec, adapter: str) -> bool:
 
 async def handle_jobs(op: str, exec_id: str, arg: str,
                       adapter: str) -> dict:
-    """Обработчик @<target> jobs <op> <exec_id> [arg].
-
-    Возвращает dict в формате /ext/exec: {ok, executed, reply_text, ...}.
-    """
     runner: ExecRunner = ctx.runner
     rec = runner.records.get(exec_id)
     if not rec:
@@ -606,7 +539,6 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
     op_l = op.lower()
     op_label = "@local"
 
-    # ---- status ----
     if op_l == "status":
         view, reply = _jobs_status_reply(rec, exec_id, waited_seconds=0)
         _publish_exec_done_if_terminal(rec, adapter)
@@ -615,7 +547,6 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
         return {"ok": True, "executed": False, "exec_id": exec_id,
                 "state": view["state"], "reply_text": reply}
 
-    # ---- wait ----
     if op_l == "wait":
         try:
             sec = int((arg or "").strip() or "60")
@@ -623,7 +554,6 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
             sec = 60
         sec = max(1, min(sec, 60))
 
-        # Команда УЖЕ завершена к моменту вызова — быстрый путь.
         if rec.state in TERMINAL_STATES:
             view, reply = _jobs_status_reply(rec, exec_id, waited_seconds=0)
             published = _publish_exec_done_if_terminal(rec, adapter)
@@ -634,12 +564,8 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
             return {"ok": True, "executed": False, "exec_id": exec_id,
                     "state": view["state"], "reply_text": reply}
 
-        # Ждём до sec секунд.
         await _wait_terminal(runner, exec_id, sec)
         view, reply = _jobs_status_reply(rec, exec_id, waited_seconds=sec)
-        # publish вызываем ДО формирования reply? Нет — reply формируем
-        # отдельно, для синхронного ответа dispatchCmd; exec_done собирает
-        # свой reply сам, если rec.state терминальный.
         published = _publish_exec_done_if_terminal(rec, adapter)
         ctx.journal.append({"event": "jobs_wait", "exec_id": exec_id,
                             "adapter": adapter, "waited": sec,
@@ -648,7 +574,6 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
         return {"ok": True, "executed": False, "exec_id": exec_id,
                 "state": view["state"], "reply_text": reply}
 
-    # ---- type / kill — только для АКТИВНОЙ команды ----
     if not is_current:
         ctx.journal.append({"event": "jobs_reject_not_current", "op": op_l,
                             "exec_id": exec_id, "adapter": adapter,
@@ -684,7 +609,7 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
             return {"ok": False, "executed": False, "exec_id": exec_id,
                     "reply_text": f"[bridge] ✗ kill не удался (не busy?)"}
 
-        for _ in range(15):   # 15 × 0.2 = 3 с
+        for _ in range(15):
             if rec.state in TERMINAL_STATES:
                 break
             await asyncio.sleep(0.2)

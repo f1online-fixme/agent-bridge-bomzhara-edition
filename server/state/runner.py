@@ -1,21 +1,4 @@
-"""Наблюдатель команды: отправка в сессию и контроль завершения.
-
-Состояния (терминальные — DONE/TIMEOUT/INTERRUPTED/ERROR):
-RUNNING → NEEDS_INPUT → (ввод человеком в терминал или через /api/type) → DONE
-RUNNING → TIMEOUT | INTERRUPTED
-
-Чтение вывода — ТОЛЬКО через session.capture (append-only поток).
-Экран pyte — для глаз (/api/screen), логике не нужен.
-Секреты: всё, что пишется в журнал, проходит через mask_fn.
-
-v0.4.6:
-- _watch проверяет маркер завершения ДО _cancel. Если команда уже отработала
-  (маркер в буфере), но параллельно пришёл interrupt() — состояние будет
-  DONE с полным tail, а не INTERRUPTED с пустым. Раньше проверка _cancel
-  стояла первой и при гонке «перебивала» уже готовый DONE.
-- Диагностика в journal: watch_cancelled (длина capture на момент cancel),
-  interrupted_empty (если при INTERRUPTED clean_output вернул пусто).
-"""
+"""Наблюдатель команды: отправка в сессию и контроль завершения."""
 from __future__ import annotations
 import threading
 import time
@@ -31,8 +14,8 @@ TERMINAL_STATES = {"DONE", "TIMEOUT", "INTERRUPTED", "ERROR"}
 @dataclass
 class ExecRecord:
     id: str
-    command: str                    # rewritten (то, что реально ушло в shell)
-    raw: str = ""                   # v0.4.4: исходная команда с @target — для chat-reply
+    command: str                    # rewritten с подставленными секретами
+    raw: str = ""
     state: str = "RUNNING"
     nonce: str = ""
     exit_code: int | None = None
@@ -41,6 +24,8 @@ class ExecRecord:
     created: float = field(default_factory=time.time)
     finished: float | None = None
     _last_tail_at: float = field(default=0.0, repr=False)
+    # v0.5.8: алиасы секретов, подставленных в эту команду
+    used_aliases: set[str] = field(default_factory=set)
 
 
 class ExecRunner:
@@ -48,7 +33,7 @@ class ExecRunner:
         self.session = session
         self.cfg = cfg
         self.journal = journal
-        self.mask_fn = mask_fn or (lambda s: s)
+        self.mask_fn = mask_fn or (lambda s, a=None: s)
         self.records: dict[str, ExecRecord] = {}
         self.current_id: str | None = None
         self._cancel = threading.Event()
@@ -57,19 +42,20 @@ class ExecRunner:
     def busy(self) -> bool:
         return self.current_id is not None
 
-    def start(self, command: str, raw: str = "") -> str:
+    def start(self, command: str, raw: str = "", used_aliases: set[str] | None = None) -> str:
         if self.busy():
             raise RuntimeError("terminal busy")
         exec_id = f"cmd_{uuid.uuid4().hex[:10]}"
         nonce = new_nonce()
-        rec = ExecRecord(id=exec_id, command=command, raw=raw or command, nonce=nonce)
+        rec = ExecRecord(id=exec_id, command=command, raw=raw or command, nonce=nonce,
+                         used_aliases=used_aliases or set())
         self.records[exec_id] = rec
         self.current_id = exec_id
         self._cancel.clear()
         self._start_pos = len(self.session.capture)
         self.session.write(build_wrapped(command, nonce))
         self.journal.append({"event": "exec_start", "exec_id": exec_id,
-                             "command": self.mask_fn(command)})
+                             "command": self.mask_fn(command, rec.used_aliases)})
         threading.Thread(target=self._watch, args=(rec,), daemon=True,
                          name=f"watch-{exec_id}").start()
         return exec_id
@@ -78,7 +64,7 @@ class ExecRunner:
         if not self.busy():
             return False
         self._cancel.set()
-        self.session.write("\x03")  # Ctrl+C
+        self.session.write("\x03")
         threading.Timer(2.0, self._kill_children).start()
         return True
 
@@ -103,8 +89,6 @@ class ExecRunner:
             raise RuntimeError("shell-сессия мертва — нужен перезапуск сервера")
         self.session.write(text + ("\n" if submit else ""))
 
-    # -- внутреннее --
-
     def _watch(self, rec: ExecRecord) -> None:
         t = self.cfg["terminal"]
         tail_n = self.cfg["output"]["tail_lines"]
@@ -114,15 +98,12 @@ class ExecRunner:
                 time.sleep(0.15)
                 piece = self.session.capture.since(self._start_pos)
 
-                # v0.4.6: СНАЧАЛА маркер завершения. Если команда отработала —
-                # это факт, независимо от того, что параллельно пришёл cancel.
                 rc = find_marker(piece, rec.nonce)
                 if rc is not None:
                     rec.exit_code = rc
                     self._finish(rec, "DONE", tail_n)
                     return
 
-                # Только после проверки маркера реагируем на cancel.
                 if self._cancel.is_set():
                     self.journal.append({"event": "watch_cancelled",
                                          "exec_id": rec.id,
@@ -146,7 +127,8 @@ class ExecRunner:
                         lines = clean_output(piece, rec.command, rec.nonce)
                         if lines:
                             rec.output_tail = self.mask_fn(
-                                mask_markers("\n".join(lines[-tail_n:])))
+                                mask_markers("\n".join(lines[-tail_n:])),
+                                rec.used_aliases)
                     except Exception as e:
                         print(f"[bridge] _watch tail update: {e!r}")
                     rec._last_tail_at = now
@@ -159,7 +141,7 @@ class ExecRunner:
                             rec.prompt_hint = guess.line
                             self.journal.append({
                                 "event": "needs_input", "exec_id": rec.id,
-                                "kind": guess.kind, "line": self.mask_fn(guess.line),
+                                "kind": guess.kind, "line": self.mask_fn(guess.line, rec.used_aliases),
                             })
                     elif rec.state == "NEEDS_INPUT":
                         rec.state = "RUNNING"
@@ -174,12 +156,9 @@ class ExecRunner:
             lines = lines + [extra_note]
         rec.state = state
         rec.finished = time.time()
-        rec.output_tail = self.mask_fn(mask_markers("\n".join(lines[-tail_n:])))
+        rec.output_tail = self.mask_fn(mask_markers("\n".join(lines[-tail_n:])),
+                                       rec.used_aliases)
 
-        # v0.4.6: диагностика «пустого INTERRUPTED» — помогает отличить
-        # реальное прерывание (вывода не было) от гонки, где команда уже
-        # завершилась, но маркер не успели прочитать. Раньше это состояние
-        # уходило в чат как «exit None / (нет вывода)» без следов в журнале.
         if state == "INTERRUPTED" and not rec.output_tail:
             self.journal.append({"event": "interrupted_empty",
                                  "exec_id": rec.id,
