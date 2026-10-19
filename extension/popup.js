@@ -1,11 +1,67 @@
-// v16: кнопка «Подхватить команду» — просит SW найти активную вкладку
-// чата и переслать в неё grabLast. Content.js извлекает последнюю команду
-// из код-блока последнего сообщения ассистента и отправляет на мост,
-// игнорируя дедуп lastHash/recentCmds. Ответ показывается в status-строке.
-console.log("[popup] v16");
+// v17: мультиязычность (en/ru), селектор языка, сохранение в chrome.storage.local
+console.log("[popup] v17");
 
 const st = document.getElementById("st");
 const srvStatus = document.getElementById("srv-status");
+
+const i18n = {
+  en: {
+    "server-status": "Server status:",
+    "token-label": "Bridge token:",
+    "device-label": "Target device:",
+    "device-hint": "LLM commands will be directed to the selected device.",
+    "adapters-label": "Adapters:",
+    "adapters-hint": "Disabled adapter is not active on its website.",
+    "btn-apply": "Apply",
+    "btn-grab": "📥 Grab command",
+    "grab-hint": "Works on the <b>active tab</b> of the chat. Ignores deduplication — allows re-grabbing without F5.",
+    "msg-checking": "checking…",
+    "msg-starting": "starting…",
+    "msg-ok": "✓ working",
+    "msg-err": "✗ not responding",
+    "msg-err-http": "error ({s})",
+    "msg-token-req": "token required",
+    "msg-clip-empty": "clipboard empty",
+    "msg-grab-ok": "✓ sent: ",
+    "msg-grab-err": "✗ "
+  },
+  ru: {
+    "server-status": "Статус сервера:",
+    "token-label": "Bridge токен:",
+    "device-label": "Устройство:",
+    "device-hint": "Команды LLM будут направляться на выбранное устройство.",
+    "adapters-label": "Адаптеры:",
+    "adapters-hint": "Выключенный адаптер не активен на своём сайте.",
+    "btn-apply": "Применить",
+    "btn-grab": "📥 Подхватить команду",
+    "grab-hint": "Работает на <b>активной вкладке</b> чата. Игнорирует дедуп — можно переиграть подхват без F5.",
+    "msg-checking": "проверяю…",
+    "msg-starting": "запускается…",
+    "msg-ok": "✓ работает",
+    "msg-err": "✗ не отвечает",
+    "msg-err-http": "ошибка ({s})",
+    "msg-token-req": "введи токен",
+    "msg-clip-empty": "буфер пуст",
+    "msg-grab-ok": "✓ отправлено: ",
+    "msg-grab-err": "✗ "
+  }
+};
+
+let currentLang = "en";
+function t(key) {
+  return (i18n[currentLang] && i18n[currentLang][key]) || i18n["en"][key] || key;
+}
+
+function applyLanguage() {
+  document.documentElement.lang = currentLang;
+  document.getElementById("lang-select").value = currentLang;
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.innerHTML = t(el.getAttribute("data-i18n"));
+  });
+
+  checkServer(); // Обновить статус на текущем языке
+}
 
 async function readToken() {
   try {
@@ -17,29 +73,41 @@ async function readToken() {
 
 async function checkServer() {
   const token = await readToken();
+  const srvStatus = document.getElementById("srv-status");
+  srvStatus.textContent = t("msg-checking");
+  srvStatus.style.color = "#999";
+
   try {
     const r = await fetch("http://127.0.0.1:8765/api/health", {
       headers: { "X-Bridge-Token": token },
       signal: AbortSignal.timeout(3000),
     });
-    if (!r.ok) { srvStatus.textContent = "ошибка (" + r.status + ")"; srvStatus.style.color = "#c33"; return; }
+    if (!r.ok) { 
+      srvStatus.textContent = t("msg-err-http").replace("{s}", r.status); 
+      srvStatus.style.color = "#c33"; 
+      return; 
+    }
     const d = await r.json();
     if (d.ready && d.shell_alive) {
-      srvStatus.textContent = "✓ работает";
+      srvStatus.textContent = t("msg-ok");
       srvStatus.style.color = "#2a7";
     } else {
-      srvStatus.textContent = "запускается…";
+      srvStatus.textContent = t("msg-starting");
       srvStatus.style.color = "#a80";
     }
   } catch (e) {
-    srvStatus.textContent = "✗ не отвечает";
+    srvStatus.textContent = t("msg-err");
     srvStatus.style.color = "#c33";
   }
 }
 
 async function loadAll() {
-  const s = await chrome.storage.local.get(
-    ["bridge_token", "target_device", "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"]);
+  // Загружаем настройки
+  const s = await chrome.storage.local.get([
+    "bridge_token", "target_device", "bridge_lang",
+    "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"
+  ]);
+  
   document.getElementById("t").value = s.bridge_token || "";
   document.getElementById("device").value = s.target_device || "";
   document.getElementById("ad-zai").checked = s.ad_zai !== false;
@@ -47,7 +115,10 @@ async function loadAll() {
   document.getElementById("ad-qwen").checked = s.ad_qwen !== false;
   document.getElementById("ad-gemini").checked = s.ad_gemini !== false;
   document.getElementById("ad-deepseek").checked = s.ad_deepseek !== false;
-  checkServer();
+
+  // Загружаем язык (по умолчанию en)
+  currentLang = s.bridge_lang || "en";
+  applyLanguage();
 }
 
 async function broadcastSettingsApplied() {
@@ -59,15 +130,14 @@ async function broadcastSettingsApplied() {
     for (const t of tabs) {
       chrome.tabs.sendMessage(t.id, { type: "settingsApplied" }).catch(() => {});
     }
-  } catch (e) {
-    console.log("[popup] broadcastSettingsApplied:", e.message);
-  }
+  } catch (e) {}
 }
 
 document.getElementById("s").onclick = async () => {
   const v = document.getElementById("t").value.trim();
-  if (!v) { st.textContent = "empty"; return; }
+  if (!v) { st.textContent = t("msg-token-req"); return; }
   const device = document.getElementById("device").value.trim();
+  
   await chrome.storage.local.set({
     bridge_token: v,
     target_device: device,
@@ -77,6 +147,7 @@ document.getElementById("s").onclick = async () => {
     ad_gemini: document.getElementById("ad-gemini").checked,
     ad_deepseek: document.getElementById("ad-deepseek").checked,
   });
+  
   st.textContent = "OK";
   setTimeout(() => { st.textContent = ""; }, 2000);
   await broadcastSettingsApplied();
@@ -88,6 +159,12 @@ document.getElementById("t-toggle").onclick = () => {
   t.type = t.type === "password" ? "text" : "password";
 };
 
+document.getElementById("lang-select").onchange = (e) => {
+  currentLang = e.target.value;
+  chrome.storage.local.set({ bridge_lang: currentLang });
+  applyLanguage();
+};
+
 // v16: кнопка «Подхватить команду»
 const grabBtn = document.getElementById("grab-last");
 const grabStatus = document.getElementById("grab-status");
@@ -95,20 +172,19 @@ if (grabBtn) {
   grabBtn.onclick = async () => {
     if (!grabStatus) return;
     grabStatus.textContent = "…";
-    grabStatus.style.color = "#999";
+    grabStatus.className = "";
     grabBtn.disabled = true;
     try {
       const r = await chrome.runtime.sendMessage({ type: "grabLast" })
         .catch((e) => ({ ok: false, reason: e.message }));
       if (r && r.ok) {
-        const full = (r.body || "");
-        grabStatus.textContent = "✓ отправлено: " + full;
-        grabStatus.title = full;                 // tooltip с полной командой
-        grabStatus.style.color = "#2a7";
+        grabStatus.textContent = t("msg-grab-ok") + (r.body || "").slice(0, 60);
+        grabStatus.title = r.body || "";
+        grabStatus.className = "ok";
       } else {
-        grabStatus.textContent = "✗ " + ((r && r.reason) || "не найдено");
+        grabStatus.textContent = t("msg-grab-err") + ((r && r.reason) || "not found");
         grabStatus.removeAttribute("title");
-        grabStatus.style.color = "#c33";
+        grabStatus.className = "err";
       }
     } finally {
       grabBtn.disabled = false;

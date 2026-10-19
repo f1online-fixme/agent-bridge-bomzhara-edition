@@ -1,16 +1,4 @@
-"""Состояние и сервисы agent-bridge.
-
-Здесь живёт всё, что переиспользуется HTTP-роутами и не привязано к FastAPI:
-шина событий, BYPASS, история, очередь @all, контекст приложения, вспомогательные
-функции (исполнение, политика bypass, файловые карточки, форматирование ответов).
-
-Модуль не импортирует FastAPI на уровне модуля. Контекст `ctx` заполняется
-в lifespan из server/main.py. Роуты из main.py читают состояние через `ctx.*`.
-
-v0.5.8:
-- Контекстное маскирование секретов (через used_aliases в ExecRecord).
-- Возвращены полные Pydantic-модели, execute, bypass_allows, handle_jobs.
-"""
+"""Состояние и сервисы agent-bridge."""
 from __future__ import annotations
 
 import asyncio
@@ -61,7 +49,6 @@ ctx = RuntimeCtx()
 
 
 class EventBus:
-    """Outbox событий для подписчиков (SSE-legacy + SW-поллинг events_since)."""
     def __init__(self, capacity: int = 10000):
         self._events: list[tuple[int, dict]] = []
         self._next_id = 1
@@ -305,7 +292,6 @@ def _create_file_approval(path: str, content: str, source: str | None = None):
 
 
 def rec_view(r, vault: SecretVault) -> dict:
-    # v0.5.8: маскируем только те секреты, что подставлены в эту команду
     return {
         "id": r.id, "command": vault.mask(r.command, r.used_aliases), "state": r.state,
         "exit_code": r.exit_code, "prompt_hint": r.prompt_hint,
@@ -318,7 +304,10 @@ def _chat_tail(output_tail: str) -> str:
     out_cfg = ctx.cfg["output"]
     max_chars = out_cfg.get("chat_max_chars", 1500)
     head_chars = out_cfg.get("chat_head_chars", 700)
-    tail = (output_tail or "(нет вывода)").strip()
+    
+    # v0.5.10: не удаляем отступы первой строки (strip только по \n и trailing пробелам)
+    tail = (output_tail or "(нет вывода)").strip("\n\r").rstrip()
+    
     if len(tail) > max_chars:
         omitted = len(tail) - 2 * head_chars
         tail = f"{tail[:head_chars]}\n… [пропущено {omitted} симв.] …\n{tail[-head_chars:]}"

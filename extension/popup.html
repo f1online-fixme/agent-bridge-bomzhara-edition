@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <style>
@@ -13,6 +13,7 @@
   .row { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ddd; }
   label { display: flex; gap: 6px; align-items: center; margin-top: 6px; cursor: pointer; }
   .info { margin-top: 10px; color: #666; font-size: 12px; }
+  
   /* v16: кнопка принудительного подхвата последней команды из активной вкладки */
   #grab-last { width: 100%; margin-top: 0; }
   #grab-status {
@@ -21,39 +22,56 @@
   }
   #grab-status.ok { color: #2a7; }
   #grab-status.err { color: #c33; }
+  
+  /* v17.0: селектор языка */
+  .lang-select {
+    background: #f0f0f0;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    padding: 2px 4px;
+    font: 12px system-ui, sans-serif;
+    cursor: pointer;
+    outline: none;
+  }
 </style>
 </head>
 <body>
-<h3 style="margin:0 0 8px">agent-bridge</h3>
+<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+  <h3 style="margin:0">agent-bridge</h3>
+  <select id="lang-select" class="lang-select">
+    <option value="en">EN</option>
+    <option value="ru">RU</option>
+  </select>
+</div>
 
 <div class="row" style="margin-top:0;padding-top:0;border-top:0">
   <div style="font-size:12px;margin-bottom:8px">
-    Статус сервера: <span id="srv-status" style="font-weight:700">проверяю…</span>
+    <span data-i18n="server-status">Server status:</span> <span id="srv-status" style="font-weight:700">…</span>
   </div>
-  <label>Bridge token:<input type="password" id="t" placeholder="dev-token-1"><button type="button" id="t-toggle" title="Показать/скрыть">👁</button></label>  
-  <label>Устройство:<input id="device" placeholder="local / vps1 / srv1 / dev1 / router1"></label>
-  <div class="info">Команды LLM будут направляться на выбранное устройство.</div>
+  <label><span data-i18n="token-label">Bridge token:</span><input type="password" id="t" placeholder="dev-token-1"><button type="button" id="t-toggle" title="Show/hide">👁</button></label>  
+  <label><span data-i18n="device-label">Target device:</span><input id="device" placeholder="local / vps1 / srv1"></label>
+  <div class="info" data-i18n="device-hint">LLM commands will be directed to the selected device.</div>
 </div>
 
 <div class="row">
-  <b>Адаптеры:</b>
+  <b data-i18n="adapters-label">Adapters:</b>
   <label><input type="checkbox" id="ad-zai" checked> chat.z.ai (Z.ai)</label>
   <label><input type="checkbox" id="ad-gpt" checked> chatgpt.com (ChatGPT)</label>
   <label><input type="checkbox" id="ad-qwen" checked> chat.qwen.ai (Qwen)</label>
   <label><input type="checkbox" id="ad-gemini" checked> gemini.google.com (Gemini)</label>
   <label><input type="checkbox" id="ad-deepseek" checked> chat.deepseek.com (DeepSeek)</label>
-  <div class="info">Выключенный адаптер не активен на своём сайте.</div>
+  <div class="info" data-i18n="adapters-hint">Disabled adapter is not active on its website.</div>
 </div>
 
 <div class="row">
-  <button id="s">Apply</button>
+  <button id="s" data-i18n="btn-apply">Apply</button>
   <span id="st"></span>
 </div>
 
 <div class="row">
-  <button id="grab-last" title="Извлечь последнюю команду из код-блока последнего сообщения активной вкладки чата и отправить на мост">📥 Подхватить команду</button>
+  <button id="grab-last" data-i18n="btn-grab" title="Extract the last command from the active chat tab and send it to the bridge">📥 Grab command</button>
   <span id="grab-status"></span>
-  <div class="info">Работает на <b>активной вкладке</b> чата. Игнорирует дедуп — можно переиграть подхват без F5 страницы.</div>
+  <div class="info" data-i18n="grab-hint">Works on the <b>active tab</b> of the chat. Ignores deduplication — allows re-grabbing without F5.</div>
 </div>
 
 <script src="popup.js"></script>

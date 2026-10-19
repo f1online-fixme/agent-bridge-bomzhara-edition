@@ -1,8 +1,8 @@
 """Эвристики приглашений ввода/пейджера (NEEDS_INPUT) и очистка вывода.
 
-v0.5.7: Возвращены регулярки _PROGRESS_LINE_RE и _PROGRESS_TAIL_RE для
-отсеивания прогресс-баров (Write-Progress). Плюс _MARKER_STRIP_RE удаляет
-маркер завершения, даже если он приклеен к выводу (как в curl).
+v0.5.10: Сохраняем ведущие отступы (indentation), чтобы YAML, Markdown
+и код отображались в чате корректно. Удаляем только trailing пробелы,
+префиксы BRIDGE> и служебные маркеры.
 """
 from __future__ import annotations
 
@@ -68,7 +68,10 @@ def _collapse_cr(text: str) -> str:
 
 
 def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str]:
-    """Строки вывода без эха ввода, промптов, маркеров и обвязки обёртки."""
+    """Строки вывода без эха ввода, промптов, маркеров и обвязки обёртки.
+    
+    v0.5.10: Сохраняем ведущие отступы (indentation).
+    """
     out: list[str] = []
     wrapper_flat = ""
     if nonce:
@@ -78,42 +81,49 @@ def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str
     in_echo = True
     
     for ln in _collapse_cr(piece.replace("\r\n", "\n")).split("\n"):    
-        s = ln.strip()
-        if not s:
-            continue
-        if s.startswith("__RDY_"):
+        # Убираем \r на всякий случай
+        ln = ln.replace("\r", "")
+        
+        # Полностью пустые строки (только пробелы) пропускаем
+        if not ln.strip():
             continue
             
-        # 1) Удаляем маркер, если он приклеен к концу (curl без \n)
-        s = _MARKER_STRIP_RE.sub("", s).strip()
-        if not s:
+        s = ln
+        
+        # 1) Маркер __RDY_ (даже приклеенный к концу)
+        if s.strip().startswith("__RDY_"):
+            continue
+        s = _MARKER_STRIP_RE.sub("", s).rstrip()
+        if not s.strip():
             continue
 
         # 2) Прогресс-бары
-        if _PROGRESS_LINE_RE.match(s):
+        if _PROGRESS_LINE_RE.match(s.strip()):
             continue
         s = _PROGRESS_TAIL_RE.sub("", s).rstrip()
-        if not s:
+        if not s.strip():
             continue
 
-        s = _PROMPT_PREFIX_RE.sub("", s).strip()
-        if not s:
+        # 3) Префиксы BRIDGE> / PS >
+        s = _PROMPT_PREFIX_RE.sub("", s)
+        if not s.strip():
             continue
-        if s.startswith("^C"):
-            s = s[2:].strip()
-            if not s:
+            
+        if s.strip().startswith("^C"):
+            s = s.replace("^C", "", 1)
+            if not s.strip():
                 continue
                 
         flat = "".join(s.split())
         
-        # 3) Эхо-зона
+        # 4) Эхо-зона
         if in_echo and wrapper_flat:
             if wrapper_flat[echo_pos:echo_pos + len(flat)] == flat:
                 echo_pos += len(flat)
                 continue
             in_echo = False
             
-        # 4) Структурные куски обёртки
+        # 5) Структурные куски обёртки
         if flat == "$LASTEXITCODE=$null":
             continue
         if "__bridge_ok" in flat or "__eap" in flat:
@@ -121,9 +131,10 @@ def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str
         if flat.startswith("$rc=if") and "__RDY_" in flat:
             continue
             
-        out.append(s)
+        # Сохраняем leading spaces, убираем только trailing
+        out.append(s.rstrip())
         
-    # 5) Срез эха команды с головы
+    # 6) Срез эха команды с головы
     cmd_flat = "".join(command.split())
     while out:
         f = "".join(out[0].split())

@@ -1,0 +1,68 @@
+{
+  "chat.z.ai": {
+    "name": "zai",
+    "last_msg": [".chat-assistant"],
+    "blocks": [
+      { "selector": "code:not(.codespan)", "type": "text" },
+      { "selector": ".cm-content", "type": "lines", "inner": ".cm-line" }
+    ],
+    "input": ["#chat-input", "textarea"],
+    "send": ["enter"]
+  },
+  "chatgpt.com": {
+    "name": "gpt",
+    "last_msg": [
+      "[data-message-author-role=\"assistant\"]",
+      "article[data-testid^=\"conversation-turn-\"]",
+      "div[data-testid^=\"conversation-turn-\"]",
+      ".group",
+      ".markdown"
+    ],
+    "blocks": [
+      { "selector": "[data-code-block=\"true\"] pre", "type": "text" },
+      { "selector": ".cm-content", "type": "text" },
+      { "selector": "pre code", "type": "text" },
+      { "selector": "pre", "type": "text" },
+      { "selector": "div[class*=\"whitespace-pre\"]", "type": "text" }
+    ],
+    "input": ["#prompt-textarea", "div[contenteditable=\"true\"]", "textarea"],
+    "send": [
+      "[data-testid=\"send-button\"]",
+      "button[aria-label=\"Send prompt\"]",
+      "button[aria-label=\"Send message\"]",
+      "button[aria-label=\"Отправить\"]",
+      "button[aria-label=\"Отправить сообщение\"]",
+      "enter"
+    ]
+  },
+  "chat.qwen.ai": {
+    "name": "qwen",
+    "last_msg": [".qwen-chat-message-assistant"],
+    "blocks": [
+      { "selector": ".monaco-editor", "type": "lines", "inner": ".view-line" },
+      { "selector": "code:not(.codespan)", "type": "text" }
+    ],
+    "input": ["textarea[class*='message-input']", "div[contenteditable=\"true\"]", "textarea"],
+    "send": ["enter"]
+  },
+  "gemini.google.com": {
+    "name": "gemini",
+    "last_msg": ["model-response", "response-container"],
+    "blocks": [
+      { "selector": "[data-test-id=\"code-content\"]", "type": "text" },
+      { "selector": "code-block", "type": "text" },
+      { "selector": "code:not(.codespan)", "type": "text" }
+    ],
+    "input": ["rich-textarea .ql-editor", "rich-textarea [contenteditable='true']", "[contenteditable=\"true\"]"],
+    "send": ["enter"]
+  },
+  "chat.deepseek.com": {
+    "name": "deepseek",
+    "last_msg": [".ds-markdown.ds-assistant-message-main-content"],
+    "blocks": [
+      { "selector": "pre", "type": "text" }
+    ],
+    "input": ["textarea#chat-input", "textarea"],
+    "send": ["enter"]
+  }
+}

@@ -1,12 +1,6 @@
-/* agent-bridge panel — v30.2
-   v30.2: кнопка «Выполнить» в карточке Выполнение получила галочку ✓
-          (как в карточке Подтверждений); в file-режиме «✓ Записать».
-   v30: модалка BYPASS — три кнопки, переключение soft↔full.
-   v29: подкраска команд в Истории по tier.
-   v26: строка «Из буфера / ✕ Отменить / Записать» — единый стиль.
-   v25: файл-режим «Из буфера» — путь в command-input, статистика в подсказке.
-   v24.1: карточка под soft — без пина, бейдж ⚡ soft, оранжевая рамка. */
-console.log("[bridge] app.js v30.2");
+/* agent-bridge panel — v31
+   v31: мультиязычность (en/ru), селектор языка. */
+console.log("[bridge] app.js v31");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -14,6 +8,184 @@ try { token = localStorage.getItem("bridge_token") || ""; } catch {}
 let term = null;
 let streaming = false;
 let filePathHidden = "";
+
+// ---------- ЛОКАЛИЗАЦИЯ ----------
+const i18n = {
+  en: {
+    "b-shell": "shell ?",
+    "b-shell-ok": "shell alive",
+    "b-shell-err": "shell DEAD",
+    "b-ready": "ready ?",
+    "b-ready-ok": "ready",
+    "b-ready-warn": "init…",
+    "b-busy": "free",
+    "b-busy-warn": "busy",
+    "b-token": "token ?",
+    "b-token-ok": "token: yes ✓",
+    "b-token-err": "token: no",
+    "b-adapter": "adapters ?",
+    "b-adapter-warn": "adapters: no signal",
+    "b-adapter-ok": "adapters ",
+    "b-adapter-err": "BROKEN",
+    "btn-bypass": "⚡ BYPASS",
+    "btn-kill": "⛔ STOP",
+    "btn-resume": "▶ RESUME",
+    "stats-total": "Commands> Total: ",
+    "stats-err": ", Errors: ",
+    "stats-rep": ", Repeats: ",
+    "stats-last": ", Last command: ",
+    "stats-sec": " sec.",
+    "btn-stats-reset": "Reset all",
+    "term-hint": "Type directly in the terminal - input goes to the live session",
+    "exec-header": "Execution",
+    "placeholder-cmd": "@vps_1 ufw status verbose - or - file from clipboard",
+    "btn-clip": "📋 From clipboard",
+    "btn-run": "✓ Execute",
+    "btn-file-clear": "✕ Cancel",
+    "pending-header": "Approvals",
+    "empty": "empty",
+    "hist-header": "History",
+    "btn-hclear": "Clear",
+    "placeholder-hist": "search by commands...",
+    "token-header": "Bridge Token",
+    "token-ok": "OK",
+    "bypass-header": "⚡ BYPASS Mode",
+    "bypass-desc": "All commands are executed without confirmation. Results are automatically returned to the chat dialog (FULL).",
+    "bypass-soft": "SOFT — everything auto, except destructive and prod targets (card without pin)",
+    "bypass-full": "FULL — full autonomy, including destructive and prod (isolated machines only!)",
+    "bypass-prod": "I confirm: allow mutations on prod targets",
+    "btn-bypass-cancel": "Cancel",
+    "btn-bypass-on": "Enable",
+    "btn-bypass-off": "Disable",
+    "msg-empty": "empty",
+    "msg-file-no-path": "file without path - paste @file from clipboard",
+    "msg-clip-file-no-path": "clipboard contains @file without path",
+    "msg-clip-file-no-body": "clipboard contains @file without content - nothing to send",
+    "msg-clip-file": "file: {p} - 'Execute' will send card",
+    "msg-clip-cmd": "command from clipboard - 'Execute'",
+    "msg-clip-err": "clipboard unavailable: {e} (click on page and retry)",
+    "msg-file-cancel": "file cancelled",
+    "msg-file-stats": "file · {l} lines · {n} non-empty · {b} · 'Write' → card",
+    "msg-server-restart": "[bridge] server restarted - new session",
+    "msg-send": "waiting for card → pin in panel",
+    "msg-btn-write": "✓ Write",
+    "msg-btn-exec": "✓ Execute",
+    "badge-pin": "pin",
+    "badge-file": "file",
+    "badge-edited": "edited",
+    "btn-approve": "✓ Execute",
+    "btn-edit": "✎ Edit",
+    "btn-reject": "✗ Reject",
+    "btn-save": "Save plan",
+    "msg-plan-updated": "plan updated",
+    "code-line": "code: ",
+    "msg-backup": ", backup ",
+    "msg-written": "✓ written: ",
+    "sec-suffix": "s",
+    "bypass-soft-note": "⚡ bypass soft — confirm with «Execute», no pin required"
+  },
+  ru: {
+    "b-shell": "shell ?",
+    "b-shell-ok": "shell жив",
+    "b-shell-err": "shell УМЕР",
+    "b-ready": "ready ?",
+    "b-ready-ok": "ready",
+    "b-ready-warn": "init…",
+    "b-busy": "свободен",
+    "b-busy-warn": "занят",
+    "b-token": "токен ?",
+    "b-token-ok": "токен: есть ✓",
+    "b-token-err": "токен: нет",
+    "b-adapter": "адаптеры ?",
+    "b-adapter-warn": "адаптеры: нет сигнала",
+    "b-adapter-ok": "адаптеры ",
+    "b-adapter-err": "СЛОМАН",
+    "btn-bypass": "⚡ BYPASS",
+    "btn-kill": "⛔ STOP",
+    "btn-resume": "▶ RESUME",
+    "stats-total": "Команды> Всего: ",
+    "stats-err": ", Ошибок: ",
+    "stats-rep": ", Повторов: ",
+    "stats-last": ", Время последней: ",
+    "stats-sec": " сек.",
+    "btn-stats-reset": "Обнулить всё",
+    "term-hint": "Печатайте прямо в терминале — ввод уходит в живую сессию",
+    "exec-header": "Выполнение",
+    "placeholder-cmd": "@vps_1 ufw status verbose — или — файл из буфера",
+    "btn-clip": "📋 Из буфера",
+    "btn-run": "✓ Выполнить",
+    "btn-file-clear": "✕ Отменить",
+    "pending-header": "Подтверждения",
+    "empty": "пусто",
+    "hist-header": "История",
+    "btn-hclear": "Очистить",
+    "placeholder-hist": "поиск по командам...",
+    "token-header": "Токен моста",
+    "token-ok": "OK",
+    "bypass-header": "⚡ Режим BYPASS",
+    "bypass-desc": "Все команды исполняются без подтверждений. Результаты автоматически возвращаются в чат-диалог (FULL).",
+    "bypass-soft": "SOFT — всё авто, кроме destructive и prod-целей (карточка без пина)",
+    "bypass-full": "FULL — полная автономия, включая destructive и prod (только для изолированных машин!)",
+    "bypass-prod": "Подтверждаю: разрешаю мутации на prod-целях",
+    "btn-bypass-cancel": "Отмена",
+    "btn-bypass-on": "Включить",
+    "btn-bypass-off": "Выключить",
+    "msg-empty": "пусто",
+    "msg-file-no-path": "файл без пути — вставь @file из буфера",
+    "msg-clip-file-no-path": "буфер содержит @file без пути",
+    "msg-clip-file-no-body": "буфер содержит @file без содержимого — нечего отправлять",
+    "msg-clip-file": "файл: {p} — «Выполнить» отправит карточку",
+    "msg-clip-cmd": "команда из буфера — «Выполнить»",
+    "msg-clip-err": "буфер недоступен: {e} (кликни по странице и повтори)",
+    "msg-file-cancel": "файл отменён",
+    "msg-file-stats": "файл · {l} строк · {n} непустых · {b} · «Записать» → карточка",
+    "msg-server-restart": "[bridge] сервер перезапущен — новая сессия",
+    "msg-send": "ждёт карточки → пин в панели",
+    "msg-btn-write": "✓ Записать",
+    "msg-btn-exec": "✓ Выполнить",
+    "badge-pin": "пин",
+    "badge-file": "файл",
+    "badge-edited": "правлена",
+    "btn-approve": "✓ Выполнить",
+    "btn-edit": "✎ Править",
+    "btn-reject": "✗ Отклонить",
+    "btn-save": "Сохранить план",
+    "msg-plan-updated": "план обновлён",
+    "code-line": "код: ",
+    "msg-backup": ", бэкап ",
+    "msg-written": "✓ записан: ",
+    "sec-suffix": "с",
+    "bypass-soft-note": "⚡ bypass soft — подтверждение кнопкой «Выполнить», пин не требуется"
+  }
+};
+
+let currentLang = "en";
+try { currentLang = localStorage.getItem("bridge_lang") || "en"; } catch {}
+
+function t(key) {
+  return (i18n[currentLang] && i18n[currentLang][key]) || i18n["en"][key] || key;
+}
+
+function applyLanguage() {
+  document.documentElement.lang = currentLang;
+  const langSelect = $("#lang-select");
+  if (langSelect) langSelect.value = currentLang;
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.textContent = t(el.getAttribute("data-i18n"));
+  });
+
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    el.placeholder = t(el.getAttribute("data-i18n-placeholder"));
+  });
+
+  // Если активен file-mode, принудительно обновляем кнопку
+  if (filePathHidden) {
+    $("#btn-run").textContent = t("msg-btn-write");
+  } else {
+    $("#btn-run").textContent = t("msg-btn-exec");
+  }
+}
 
 // ---------- API ----------
 async function api(method, path, body) {
@@ -32,9 +204,9 @@ async function api(method, path, body) {
 function setTokenBadge(state) {
   const ab = $("#b-token");
   if (!ab) return;
-  if (state === "ok") badge(ab, "токен: есть ✓", "ok");
-  else if (state === "none") badge(ab, "токен: нет", "err");
-  else badge(ab, "токен: ?", "warn");
+  if (state === "ok") badge(ab, t("b-token-ok"), "ok");
+  else if (state === "none") badge(ab, t("b-token-err"), "err");
+  else badge(ab, t("b-token"), "warn");
 }
 
 function showToken() {
@@ -55,16 +227,16 @@ function hideToken() {
 async function saveToken() {
   const v = $("#token-input").value.trim();
   const err = $("#token-err");
-  if (!v) { err.textContent = "введи токен"; err.classList.remove("hidden"); return; }
+  if (!v) { err.textContent = "enter token"; err.classList.remove("hidden"); return; }
   try {
     const r = await fetch("/api/health", { headers: { "X-Bridge-Token": v } });
-    if (!r.ok) { err.textContent = "токен не принят (HTTP " + r.status + ")"; err.classList.remove("hidden"); return; }
+    if (!r.ok) { err.textContent = "token rejected (HTTP " + r.status + ")"; err.classList.remove("hidden"); return; }
   } catch (e) {
-    err.textContent = "сервер недоступен: " + e; err.classList.remove("hidden"); return;
+    err.textContent = "server unavailable: " + e; err.classList.remove("hidden"); return;
   }
   token = v;
   try { localStorage.setItem("bridge_token", token); } catch {}
-  console.log("[bridge] токен принят, закрываю модалку");
+  console.log("[bridge] token accepted, closing modal");
   hideToken();
   startStream();
   pollState();
@@ -157,7 +329,7 @@ function updateAges(box) {
   box.querySelectorAll(".approval").forEach((el) => {
     const c = parseFloat(el.dataset.created);
     const ageEl = el.querySelector(".age");
-    if (ageEl && !isNaN(c)) ageEl.textContent = Math.max(0, Math.round(now - c)) + "с";
+    if (ageEl && !isNaN(c)) ageEl.textContent = Math.max(0, Math.round(now - c)) + t("sec-suffix");
   });
 }
 
@@ -179,15 +351,15 @@ async function pollState() {
     lastTermId = null;
     if (term && term.reset) {
       term.reset();
-      term.writeln("[bridge] сервер перезапущен — новая сессия");
+      term.writeln(t("msg-server-restart"));
     }
   }
   if (d.term && term && term.resize && (term.cols !== d.term.cols || term.rows !== d.term.rows)) {
     term.resize(d.term.cols, d.term.rows);
   }
-  badge($("#b-shell"), "shell " + (d.health.shell_alive ? "жив" : "УМЕР"), d.health.shell_alive ? "ok" : "err");
-  badge($("#b-ready"), d.health.ready ? "ready" : "init…", d.health.ready ? "ok" : "warn");
-  badge($("#b-busy"), d.health.busy ? ("занят " + d.health.current) : "свободен", d.health.busy ? "warn" : "ok");
+  badge($("#b-shell"), d.health.shell_alive ? t("b-shell-ok") : t("b-shell-err"), d.health.shell_alive ? "ok" : "err");
+  badge($("#b-ready"), d.health.ready ? t("b-ready-ok") : t("b-ready-warn"), d.health.ready ? "ok" : "warn");
+  badge($("#b-busy"), d.health.busy ? (t("b-busy-warn") + " " + d.health.current) : t("b-busy"), d.health.busy ? "warn" : "ok");
   const stt = d.stats || {};
   $("#st-total").textContent = stt.total ?? 0;
   $("#st-err").textContent = stt.errors ?? 0;
@@ -218,11 +390,11 @@ async function pollState() {
   const ab = $("#b-adapter");
   if (ab) {
     const names = Object.keys(ads);
-    if (!names.length) badge(ab, "адаптеры: нет сигнала", "warn");
+    if (!names.length) badge(ab, t("b-adapter-warn"), "warn");
     else {
-      const parts = names.map((n) => `${n}:${ads[n].selectors_ok ? "OK" : "СЛОМАН"}`);
+      const parts = names.map((n) => `${n}:${ads[n].selectors_ok ? "OK" : t("b-adapter-err")}`);
       const allOk = names.every((n) => ads[n].selectors_ok);
-      badge(ab, "адаптеры " + parts.join(" "), allOk ? "ok" : "err");
+      badge(ab, t("b-adapter-ok") + parts.join(" "), allOk ? "ok" : "err");
     }
   }
 }
@@ -244,40 +416,41 @@ function renderPending(list) {
 
   pendingSig = sig;
   box.innerHTML = "";
-  if (!list.length) { box.innerHTML = '<div class="empty">пусто</div>'; return; }
+  if (!list.length) { box.innerHTML = `<div class="empty">${t("empty")}</div>`; return; }
 
   for (const p of list) {
     const buf = typedBuf[p.id] || {};
     const age = Math.max(0, Math.round(Date.now() / 1000 - p.created));
     const isFile = p.kind === "file";
     const editBlock = isFile ? "" :
-      '<div class="edit-area hidden"><textarea rows="3"></textarea><button class="do-save">Сохранить план</button></div>';
+      `<div class="edit-area hidden"><textarea rows="3"></textarea><button class="do-save">${t("btn-save")}</button></div>`;
     const pinRequired = p.action === "confirm_id" && !p.bypass_soft;
     const card = document.createElement("div");
     card.className = "approval " + (pinRequired ? "pin-required" : "click-only")
                    + (p.bypass_soft ? " bypass-soft" : "");
     card.dataset.aprId = p.id;
     card.dataset.created = p.created;
+    
     card.innerHTML = `
       <div class="row">
         <span class="target">@${esc(p.target)}</span>
         <span class="badge act-${esc(p.action)}">${esc(p.action)}</span>
         <span class="badge tier-${esc(p.tier)}">${esc(p.tier)}</span>
-        ${isFile ? '<span class="badge">файл</span>' : ""}
-        ${p.edited ? '<span class="badge">правлена</span>' : ""}
-        ${p.bypass_soft ? '<span class="badge bypass-soft" title="bypass soft: пин не требуется">⚡ soft</span>' : ""}
-        <span class="age">${age}с</span>
+        ${isFile ? `<span class="badge">${t("badge-file")}</span>` : ""}
+        ${p.edited ? `<span class="badge">${t("badge-edited")}</span>` : ""}
+        ${p.bypass_soft ? `<span class="badge bypass-soft" title="bypass soft">⚡ soft</span>` : ""}
+        <span class="age">${age}${t("sec-suffix")}</span>
       </div>
-      <div class="code-line">код: <span class="code">${esc(p.code)}</span></div>
-      ${p.bypass_soft ? '<div class="bypass-note">⚡ bypass soft — подтверждение кнопкой «Выполнить», пин не требуется</div>' : ""}
-      <pre class="cmd" title="команда без обёртки сервера">${esc(p.raw)}</pre>
-      <pre class="rewritten" title="команда с обёрткой сервера">${esc(p.rewritten)}</pre>
+      <div class="code-line">${t("code-line")}<span class="code">${esc(p.code)}</span></div>
+      ${p.bypass_soft ? `<div class="bypass-note">${t("bypass-soft-note")}</div>` : ""}
+      <pre class="cmd" title="raw command">${esc(p.raw)}</pre>
+      <pre class="rewritten" title="wrapped command">${esc(p.rewritten)}</pre>
       <div class="rule">${esc(p.rule)}</div>
       <div class="row buttons">
-        ${pinRequired ? '<input class="typed" maxlength="2" placeholder="пин">' : ""}	  
-        <button class="primary do-approve">✓ Выполнить</button>
-        ${isFile ? "" : '<button class="do-edit">✎ Править</button>'}
-        <button class="danger do-reject">✗ Отклонить</button>
+        ${pinRequired ? `<input class="typed" maxlength="2" placeholder="${t("badge-pin")}">` : ""}	  
+        <button class="primary do-approve">${t("btn-approve")}</button>
+        ${isFile ? "" : `<button class="do-edit">${t("btn-edit")}</button>`}
+        <button class="danger do-reject">${t("btn-reject")}</button>
       </div>
       ${editBlock}
       <div class="msg"></div>`;
@@ -298,8 +471,8 @@ function renderPending(list) {
       const typed = typedEl ? typedEl.value : null;
       const r = await api("POST", "/api/approve", { id: p.id, typed, wait_seconds: 20 });
       if (r.ok && isFile) {
-        $("#run-msg").textContent = "✓ записан: " + r.data.written +
-          " (" + r.data.bytes + " B" + (r.data.backup ? ", бэкап " + r.data.backup : "") + ")";
+        $("#run-msg").textContent = t("msg-written") + r.data.written +
+          " (" + r.data.bytes + t("msg-byte") + (r.data.backup ? t("msg-backup") + r.data.backup : "") + ")";
       } else {
         card.querySelector(".msg").textContent =
           r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
@@ -325,7 +498,7 @@ function renderPending(list) {
       const raw = taEl.value;
       typedBuf[p.id] = { ...(typedBuf[p.id] || {}), editedRaw: raw };
       const r = await api("POST", "/api/edit", { id: p.id, raw });
-      card.querySelector(".msg").textContent = r.ok ? "план обновлён" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
+      card.querySelector(".msg").textContent = r.ok ? t("msg-plan-updated") : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
       pollState();
     };
     box.appendChild(card);
@@ -360,13 +533,13 @@ async function renderHistory() {
     historyStore[x.id] = x.raw;
     const d = (x.date || "").split(" ")[0];
     if (d !== lastDate) {
-      html += `<div class="hist-date">${esc(d || "без даты")}</div>`;
+      html += `<div class="hist-date">${esc(d || "no date")}</div>`;
       lastDate = d;
     }
     const tierCls = x.tier ? ` class="tier-${esc(x.tier)}"` : "";
-    html += `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Повторить">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code${tierCls}>${esc(x.raw)}</code></div>`;
+    html += `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Replay">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code${tierCls}>${esc(x.raw)}</code></div>`;
   }
-  box.innerHTML = html || '<div class="empty">пусто</div>';
+  box.innerHTML = html || `<div class="empty">${t("empty")}</div>`;
 
   box.querySelectorAll(".do-replay").forEach((b) => {
     b.onclick = () => {
@@ -379,11 +552,11 @@ async function renderHistory() {
   });
 }
 
-// ---------- ФАЙЛ-РЕЖИМ (@file из буфера) ----------
+// ---------- ФАЙЛ-РЕЖИМ ----------
 function fmtBytes(b) {
   if (b < 1024) return b + " B";
-  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " КБ";
-  return (b / 1024 / 1024).toFixed(2) + " МБ";
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
+  return (b / 1024 / 1024).toFixed(2) + " MB";
 }
 
 function fileStats(content) {
@@ -408,10 +581,10 @@ function enterFileMode(path, content) {
   autoGrow(ci);
 
   const st = fileStats(content);
-  $("#run-msg").textContent =
-    `файл · ${st.lines} строк · ${st.nonEmpty} непустых · ${fmtBytes(st.bytes)} · «Записать» → карточка`;
+  $("#run-msg").textContent = t("msg-file-stats")
+    .replace("{l}", st.lines).replace("{n}", st.nonEmpty).replace("{b}", fmtBytes(st.bytes));
 
-  $("#btn-run").textContent = "✓ Записать";
+  $("#btn-run").textContent = t("msg-btn-write");
   $("#file-clear").classList.remove("hidden");
 }
 
@@ -425,7 +598,7 @@ function exitFileMode(hint) {
   ci.classList.remove("file-mode");
   autoGrow(ci);
 
-  $("#btn-run").textContent = "✓ Выполнить";
+  $("#btn-run").textContent = t("msg-btn-exec");
   $("#file-clear").classList.add("hidden");
   $("#run-msg").textContent = hint || "";
 }
@@ -437,14 +610,14 @@ async function runCommand() {
   const content = $("#file-content").value;
 
   if (content.trim()) {
-    if (!filePathHidden) { msg.textContent = "файл без пути — вставь @file из буфера"; return; }
+    if (!filePathHidden) { msg.textContent = t("msg-file-no-path"); return; }
     msg.textContent = "…";
     const btnRun = $("#btn-run");
     btnRun.disabled = true;
     try {
       const r = await api("POST", "/api/file", { target: "local", path: filePathHidden, content });
       if (r.ok) {
-        exitFileMode("ждёт карточки → пин в панели");
+        exitFileMode(t("msg-send"));
       } else {
         msg.textContent = "HTTP " + r.status + ": " + JSON.stringify(r.data);
       }
@@ -456,7 +629,7 @@ async function runCommand() {
   }
 
   const raw = cmdInput.value.trim();
-  if (!raw) { msg.textContent = "пусто"; return; }
+  if (!raw) { msg.textContent = t("msg-empty"); return; }
   msg.textContent = "…";
   const r = await api("POST", "/api/exec", { raw, wait_seconds: 15 });
   msg.textContent = r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
@@ -494,11 +667,11 @@ $("#btn-clip").onclick = async () => {
       const content = lines.slice(1).join("\n");
 
       if (!path) {
-        msg.textContent = "буфер содержит @file без пути";
+        msg.textContent = t("msg-clip-file-no-path");
         return;
       }
       if (!content.trim()) {
-        msg.textContent = "буфер содержит @file без содержимого — нечего отправлять";
+        msg.textContent = t("msg-clip-file-no-body");
         return;
       }
       enterFileMode(path, content);
@@ -510,13 +683,13 @@ $("#btn-clip").onclick = async () => {
       .find((s) => /^@[a-z0-9_]+\s/i.test(s)) || trimmed;
     $("#command-input").value = line;
     autoGrow($("#command-input"));
-    msg.textContent = "команда из буфера — «Выполнить»";
+    msg.textContent = t("msg-clip-cmd");
   } catch (e) {
-    msg.textContent = "буфер недоступен: " + e.message + " (кликни по странице и повтори)";
+    msg.textContent = t("msg-clip-err").replace("{e}", e.message);
   }
 };
 
-$("#file-clear").onclick = () => exitFileMode("файл отменён");
+$("#file-clear").onclick = () => exitFileMode(t("msg-file-cancel"));
 
 // ---------- BYPASS ----------
 function showBypassModal(cur) {
@@ -553,9 +726,9 @@ $("#btn-bypass-on").onclick = async () => {
   const level = document.querySelector('input[name="bypass-level"]:checked').value;
   const prodOk = $("#bypass-prod").checked;
   if (level === "full" && !prodOk) {
-    if (!confirm("FULL без prod_ok: destructive на prod-целях всё равно потребует пин.\nПродолжить?")) return;
+    if (!confirm("FULL without prod_ok: destructive on prod targets will still require pin.\nContinue?")) return;
   } else if (level === "full" && prodOk) {
-    if (!confirm("FULL + prod_ok: полная автономия, включая destructive и prod-цели.\nАктивировать?")) return;
+    if (!confirm("FULL + prod_ok: full autonomy, including destructive and prod.\nActivate?")) return;
   }
   const r = await api("POST", "/api/bypass/on", { level, prod_ok: prodOk });
   if (r.ok) { hideBypassModal(); pollState(); }
@@ -579,8 +752,8 @@ $("#btn-kill").onclick = async (ev) => {
   const btn = ev.currentTarget;
   if (btn.dataset.confirm !== "1") {
     btn.dataset.confirm = "1";
-    btn.textContent = "⛔ Точно? Клик ещё раз";
-    setTimeout(() => { btn.dataset.confirm = ""; btn.textContent = "⛔ STOP"; }, 4000);
+    btn.textContent = "⛔ Sure? Click again";
+    setTimeout(() => { btn.dataset.confirm = ""; btn.textContent = t("btn-kill"); }, 4000);
     return;
   }
   btn.dataset.confirm = "";
@@ -592,7 +765,16 @@ $("#btn-resume").onclick = async () => { await api("POST", "/api/resume"); pollS
 
 // ---------- старт ----------
 initTerm();
+applyLanguage();
 setTokenBadge(token ? "ok" : "none");
+
+$("#lang-select").onchange = (e) => {
+  currentLang = e.target.value;
+  try { localStorage.setItem("bridge_lang", currentLang); } catch {}
+  applyLanguage();
+  pollState();
+  renderHistory();
+};
 
 async function bootstrap() {
   if (!token) {
@@ -602,7 +784,7 @@ async function bootstrap() {
       if (d.token) {
         token = d.token;
         try { localStorage.setItem("bridge_token", token); } catch {}
-        console.log("[bridge] токен авто-подхвачен");
+        console.log("[bridge] token auto-caught");
         setTokenBadge("ok");
       } else {
         showToken();

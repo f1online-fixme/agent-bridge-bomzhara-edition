@@ -711,6 +711,18 @@ def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_to
             "path": ap.meta["path"], "existed": ap.meta["existed"]}
 
 
+@app.get("/ext/adapters")
+def ext_adapters(_: None = Depends(require_token)):
+    """Отдаёт config/adapters.json для динамического обновления селекторов."""
+    path = ROOT / "config" / "adapters.json"
+    if not path.exists():
+        return {"error": "adapters.json not found"}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:
+        return {"error": str(e)}            
+
+
 # ================================ Boot ========================================
 @app.get("/api/boot")
 def api_boot(request: Request):

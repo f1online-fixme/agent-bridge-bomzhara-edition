@@ -1,108 +1,111 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>agent-bridge</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/vendor/xterm.css">
-<link rel="stylesheet" href="/style.css?v=37">
+<link rel="stylesheet" href="/style.css?v=38">
 </head>
 <body>
 <header>
   <div class="brand">agent-bridge</div>
-  <span id="ver" class="badge">v37</span>
-  <span id="b-shell" class="badge">shell ?</span>
-  <span id="b-ready" class="badge">ready ?</span>
-  <span id="b-busy" class="badge">свободен</span>
+  <span id="ver" class="badge">v38</span>
+  <span id="b-shell" class="badge" data-i18n="b-shell">shell ?</span>
+  <span id="b-ready" class="badge" data-i18n="b-ready">ready ?</span>
+  <span id="b-busy" class="badge" data-i18n="b-busy">free</span>
   <span id="b-breaker" class="badge">📋 0 | ⚠ 0 | ↻ 0</span>
-  <span id="b-token" class="badge">токен ?</span>
-  <span id="b-adapter" class="badge">адаптеры ?</span>
+  <span id="b-token" class="badge" data-i18n="b-token">token ?</span>
+  <span id="b-adapter" class="badge" data-i18n="b-adapter">adapters ?</span>
   <span id="b-bypass" class="badge err hidden">⚡ BYPASS</span>
   <span id="b-paused" class="badge err hidden">PAUSED</span>
   <div class="spacer"></div>
-  <button id="btn-bypass" class="danger">⚡ BYPASS</button>
-  <button id="btn-kill" class="danger">⛔ STOP</button>
-  <button id="btn-resume" class="resume hidden">▶ RESUME</button>  
+  <select id="lang-select" class="lang-select">
+    <option value="en">English</option>
+    <option value="ru">Русский</option>
+  </select>
+  <button id="btn-bypass" class="danger" data-i18n="btn-bypass">⚡ BYPASS</button>
+  <button id="btn-kill" class="danger" data-i18n="btn-kill">⛔ STOP</button>
+  <button id="btn-resume" class="resume hidden" data-i18n="btn-resume">▶ RESUME</button>  
 </header>
 <main>
   <section id="left">
     <div id="terminal-wrap">
       <div id="terminal"></div>
       <div class="stats-bar">
-        Команды&gt; Всего: <span id="st-total">0</span>, Ошибок: <span id="st-err">0</span>,
-        Повторов: <span id="st-rep">0</span>,
-        Время последней: <span id="st-last">—</span> сек.
-        <button id="btn-stats-reset">Обнулить всё</button>
+        <span data-i18n="stats-total">Commands> Total: </span><span id="st-total">0</span>
+        <span data-i18n="stats-err">, Errors: </span><span id="st-err">0</span>
+        <span data-i18n="stats-rep">, Repeats: </span><span id="st-rep">0</span>
+        <span data-i18n="stats-last">, Last command: </span><span id="st-last">—</span><span data-i18n="stats-sec"> sec.</span>
+        <button id="btn-stats-reset" data-i18n="btn-stats-reset">Reset all</button>
       </div>
-      <div class="hint">Печатайте прямо в терминале — ввод уходит в живую сессию</div>
+      <div class="hint" data-i18n="term-hint">Type directly in the terminal - input goes to the live session</div>
     </div>
   </section>
   <section id="right">
     <div class="card">
-      <h3>Выполнение</h3>
-      <textarea id="command-input" rows="1" placeholder="@vps_1 ufw status verbose — или — файл из буфера"></textarea>
-      <textarea id="file-content" rows="6" class="hidden" placeholder="содержимое файла"></textarea>
+      <h3 data-i18n="exec-header">Execution</h3>
+      <textarea id="command-input" rows="1" data-i18n-placeholder="placeholder-cmd" placeholder="@vps_1 ufw status verbose - or - file from clipboard"></textarea>
+      <textarea id="file-content" rows="6" class="hidden" placeholder="file content"></textarea>
       <div class="row run-bar">
-        <button id="btn-clip">📋 Из буфера</button>
-        <button id="btn-run" class="primary">✓ Выполнить</button>
-        <button id="file-clear" class="hidden" title="Отменить загрузку файла">✕ Отменить</button>
+        <button id="btn-clip" data-i18n="btn-clip">📋 From clipboard</button>
+        <button id="btn-run" class="primary" data-i18n="btn-run">✓ Execute</button>
+        <button id="file-clear" class="hidden" data-i18n="btn-file-clear" title="Cancel file upload">✕ Cancel</button>
         <span id="run-msg" class="msg"></span>
       </div>
     </div>
 
     <div class="card">
-      <h3>Подтверждения <span id="pending-count" class="dim"></span></h3>
-      <div id="approvals"><div class="empty">пусто</div></div>
+      <h3><span data-i18n="pending-header">Approvals</span> <span id="pending-count" class="dim"></span></h3>
+      <div id="approvals"><div class="empty" data-i18n="empty">empty</div></div>
     </div>
 
     <div class="card hist-flex">
-      <h3>История <span id="hist-count" class="dim"></span>
-        <button id="btn-hclear" style="float:right">Очистить</button></h3>
-      <input id="hist-q" placeholder="поиск по командам...">
+      <h3><span data-i18n="hist-header">History</span> <span id="hist-count" class="dim"></span>
+        <button id="btn-hclear" data-i18n="btn-hclear" style="float:right">Clear</button></h3>
+      <input id="hist-q" data-i18n-placeholder="placeholder-hist" placeholder="search by commands...">
       <div id="history"></div>
     </div>
   </section>
 </main>
 <div id="token-overlay" class="overlay hidden" style="display:none">
   <div class="modal">
-    <h3>Токен моста</h3>
+    <h3 data-i18n="token-header">Bridge Token</h3>
     <input id="token-input" placeholder="config/token.secret">
     <div id="token-err" class="err-text hidden"></div>
-    <button id="token-save" class="primary">OK</button>
+    <button id="token-save" class="primary" data-i18n="token-ok">OK</button>
   </div>
 </div>
 <div id="bypass-overlay" class="overlay hidden" style="display:none">
   <div class="modal">
-    <h3>⚡ Режим BYPASS</h3>
-    <p style="font-size:12px;margin:6px 0">Все команды исполняются без подтверждений.
-       Результаты автоматически возвращаются в чат-диалог (FULL).</p>
+    <h3 data-i18n="bypass-header">⚡ BYPASS Mode</h3>
+    <p style="font-size:12px;margin:6px 0" data-i18n="bypass-desc">All commands are executed without confirmation. Results are automatically returned to the chat dialog (FULL).</p>
 
     <label class="bypass-opt">
       <input type="radio" name="bypass-level" value="soft">
-      SOFT — всё авто, кроме destructive и prod-целей (карточка без пина)
+      <span data-i18n="bypass-soft">SOFT — everything auto, except destructive and prod targets (card without pin)</span>
     </label>
 
     <label class="bypass-opt">
       <input type="radio" name="bypass-level" value="full">
-      FULL — полная автономия, включая destructive и prod
-      (только для изолированных машин!)
+      <span data-i18n="bypass-full">FULL — full autonomy, including destructive and prod (isolated machines only!)</span>
     </label>
 
     <div id="full-prod-row" class="hidden" style="margin:8px 0">
       <label class="bypass-opt">
         <input type="checkbox" id="bypass-prod">
-        Подтверждаю: разрешаю мутации на prod-целях
+        <span data-i18n="bypass-prod">I confirm: allow mutations on prod targets</span>
       </label>
     </div>
 
     <div class="row bypass-actions" style="margin-top:10px">
-      <button id="btn-bypass-cancel">Отмена</button>
-      <button id="btn-bypass-on" class="danger">Включить</button>
-      <button id="btn-bypass-off" class="danger hidden">Выключить</button>
+      <button id="btn-bypass-cancel" data-i18n="btn-bypass-cancel">Cancel</button>
+      <button id="btn-bypass-on" class="danger" data-i18n="btn-bypass-on">Enable</button>
+      <button id="btn-bypass-off" class="danger hidden" data-i18n="btn-bypass-off">Disable</button>
     </div>
   </div>
 </div>
 <script src="/vendor/xterm.js"></script>
-<script src="/app.js?v=37"></script>
+<script src="/app.js?v=38"></script>
 </body>
 </html>
