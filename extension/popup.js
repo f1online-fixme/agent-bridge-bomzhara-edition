@@ -1,5 +1,5 @@
-// v17: мультиязычность (en/ru), селектор языка, сохранение в chrome.storage.local
-console.log("[popup] v17");
+// v18: добавлен китайский язык (zh).
+console.log("[popup] v18");
 
 const st = document.getElementById("st");
 const srvStatus = document.getElementById("srv-status");
@@ -44,6 +44,26 @@ const i18n = {
     "msg-clip-empty": "буфер пуст",
     "msg-grab-ok": "✓ отправлено: ",
     "msg-grab-err": "✗ "
+  },
+  zh: {
+    "server-status": "服务器状态:",
+    "token-label": "Bridge 令牌:",
+    "device-label": "目标设备:",
+    "device-hint": "LLM 命令将发送到选定的设备。",
+    "adapters-label": "适配器:",
+    "adapters-hint": "禁用的适配器在其网站上不活跃。",
+    "btn-apply": "应用",
+    "btn-grab": "📥 抓取命令",
+    "grab-hint": "作用于聊天的 <b>活动标签页</b>。忽略去重 —— 无需刷新页面即可重新抓取。",
+    "msg-checking": "检查中…",
+    "msg-starting": "启动中…",
+    "msg-ok": "✓ 正常工作",
+    "msg-err": "✗ 无响应",
+    "msg-err-http": "错误 ({s})",
+    "msg-token-req": "需要令牌",
+    "msg-clip-empty": "剪贴板为空",
+    "msg-grab-ok": "✓ 已发送: ",
+    "msg-grab-err": "✗ "
   }
 };
 
@@ -60,7 +80,7 @@ function applyLanguage() {
     el.innerHTML = t(el.getAttribute("data-i18n"));
   });
 
-  checkServer(); // Обновить статус на текущем языке
+  checkServer();
 }
 
 async function readToken() {
@@ -102,7 +122,6 @@ async function checkServer() {
 }
 
 async function loadAll() {
-  // Загружаем настройки
   const s = await chrome.storage.local.get([
     "bridge_token", "target_device", "bridge_lang",
     "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"
@@ -116,7 +135,6 @@ async function loadAll() {
   document.getElementById("ad-gemini").checked = s.ad_gemini !== false;
   document.getElementById("ad-deepseek").checked = s.ad_deepseek !== false;
 
-  // Загружаем язык (по умолчанию en)
   currentLang = s.bridge_lang || "en";
   applyLanguage();
 }
@@ -165,7 +183,6 @@ document.getElementById("lang-select").onchange = (e) => {
   applyLanguage();
 };
 
-// v16: кнопка «Подхватить команду»
 const grabBtn = document.getElementById("grab-last");
 const grabStatus = document.getElementById("grab-status");
 if (grabBtn) {

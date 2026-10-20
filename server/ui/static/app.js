@@ -1,6 +1,6 @@
-/* agent-bridge panel — v31
-   v31: мультиязычность (en/ru), селектор языка. */
-console.log("[bridge] app.js v31");
+/* agent-bridge panel — v32
+   v32: добавлен китайский язык (zh). */
+console.log("[bridge] app.js v32");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -156,6 +156,79 @@ const i18n = {
     "msg-written": "✓ записан: ",
     "sec-suffix": "с",
     "bypass-soft-note": "⚡ bypass soft — подтверждение кнопкой «Выполнить», пин не требуется"
+  },
+  zh: {
+    "b-shell": "shell ?",
+    "b-shell-ok": "shell 运行中",
+    "b-shell-err": "shell 已死亡",
+    "b-ready": "ready ?",
+    "b-ready-ok": "已就绪",
+    "b-ready-warn": "初始化…",
+    "b-busy": "空闲",
+    "b-busy-warn": "忙碌",
+    "b-token": "令牌 ?",
+    "b-token-ok": "令牌: 有 ✓",
+    "b-token-err": "令牌: 无",
+    "b-adapter": "适配器 ?",
+    "b-adapter-warn": "适配器: 无信号",
+    "b-adapter-ok": "适配器 ",
+    "b-adapter-err": "损坏",
+    "btn-bypass": "⚡ 绕过 (BYPASS)",
+    "btn-kill": "⛔ 停止",
+    "btn-resume": "▶ 恢复",
+    "stats-total": "命令数> 总计: ",
+    "stats-err": ", 错误: ",
+    "stats-rep": ", 重复: ",
+    "stats-last": ", 上次命令: ",
+    "stats-sec": " 秒",
+    "btn-stats-reset": "重置全部",
+    "term-hint": "直接在终端输入 —— 输入将发送到实时会话",
+    "exec-header": "执行",
+    "placeholder-cmd": "@vps_1 ufw status verbose —— 或 —— 来自剪贴板的文件",
+    "btn-clip": "📋 来自剪贴板",
+    "btn-run": "✓ 执行",
+    "btn-file-clear": "✕ 取消",
+    "pending-header": "审批",
+    "empty": "空",
+    "hist-header": "历史",
+    "btn-hclear": "清除",
+    "placeholder-hist": "搜索命令...",
+    "token-header": "Bridge 令牌",
+    "token-ok": "OK",
+    "bypass-header": "⚡ BYPASS 模式",
+    "bypass-desc": "所有命令无需确认即执行。结果将自动返回对话窗口 (FULL)。",
+    "bypass-soft": "SOFT —— 全部自动，除破坏性和 prod 目标外（卡片无需 PIN 码）",
+    "bypass-full": "FULL —— 完全自主，包括破坏性和 prod 目标（仅限隔离机器！）",
+    "bypass-prod": "我确认：允许对 prod 目标进行修改",
+    "btn-bypass-cancel": "取消",
+    "btn-bypass-on": "启用",
+    "btn-bypass-off": "禁用",
+    "msg-empty": "空",
+    "msg-file-no-path": "文件无路径 —— 请从剪贴板粘贴 @file",
+    "msg-clip-file-no-path": "剪贴板中的 @file 缺少路径",
+    "msg-clip-file-no-body": "剪贴板中的 @file 缺少内容 —— 没有可发送的内容",
+    "msg-clip-file": "文件: {p} —— 点击'执行'将发送卡片",
+    "msg-clip-cmd": "来自剪贴板的命令 —— '执行'",
+    "msg-clip-err": "剪贴板不可用: {e} (点击页面重试)",
+    "msg-file-cancel": "文件已取消",
+    "msg-file-stats": "文件 · {l} 行 · {n} 非空行 · {b} · '写入' → 卡片",
+    "msg-server-restart": "[bridge] 服务器已重启 —— 新会话",
+    "msg-send": "等待卡片 → 在面板中输入 PIN",
+    "msg-btn-write": "✓ 写入",
+    "msg-btn-exec": "✓ 执行",
+    "badge-pin": "PIN",
+    "badge-file": "文件",
+    "badge-edited": "已编辑",
+    "btn-approve": "✓ 执行",
+    "btn-edit": "✎ 编辑",
+    "btn-reject": "✗ 拒绝",
+    "btn-save": "保存计划",
+    "msg-plan-updated": "计划已更新",
+    "code-line": "代码: ",
+    "msg-backup": ", 备份 ",
+    "msg-written": "✓ 已写入: ",
+    "sec-suffix": "秒",
+    "bypass-soft-note": "⚡ 绕过 (soft) —— 点击 «执行» 确认，无需 PIN 码"
   }
 };
 
@@ -179,7 +252,6 @@ function applyLanguage() {
     el.placeholder = t(el.getAttribute("data-i18n-placeholder"));
   });
 
-  // Если активен file-mode, принудительно обновляем кнопку
   if (filePathHidden) {
     $("#btn-run").textContent = t("msg-btn-write");
   } else {
@@ -472,7 +544,7 @@ function renderPending(list) {
       const r = await api("POST", "/api/approve", { id: p.id, typed, wait_seconds: 20 });
       if (r.ok && isFile) {
         $("#run-msg").textContent = t("msg-written") + r.data.written +
-          " (" + r.data.bytes + t("msg-byte") + (r.data.backup ? t("msg-backup") + r.data.backup : "") + ")";
+          " (" + r.data.bytes + " B" + (r.data.backup ? t("msg-backup") + r.data.backup : "") + ")";
       } else {
         card.querySelector(".msg").textContent =
           r.ok ? "" : ("HTTP " + r.status + ": " + JSON.stringify(r.data));
