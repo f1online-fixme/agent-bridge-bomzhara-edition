@@ -1,25 +1,7 @@
-"""Очередь подтверждений (AWAITING_APPROVAL): команды и доставка файлов.
-
-code — 2 десятичные цифры, крупно на карточке; для confirm_id человек обязан
-ввести его вручную. Смысл пина — заставить оператора осмысленно посмотреть
-на карточку перед подтверждением, а не быть криптографическим барьером:
-эндпоинт и так требует валидный bridge-токен, без которого до пина всё равно
-не достучаться.
-
-ВАЖНО: code НЕ уникален. Возможных значений всего 100 (00..99), коллизии
-ожидаемы и допустимы. Уникален только id (apr_<uuid10hex>) — он же
-используется для адресации карточки в API.
-
-bypass_soft: карточка создана при активном BYPASS soft — оператор уже принял
-риск, включая режим. Пин для неё не запрашивается, единственный барьер —
-кнопка «Выполнить». Флаг фиксируется в момент создания карточки и не
-меняется задним числом.
-
-kind: "cmd" | "file" (у file — meta+content в памяти).
-"""
-
+"""Очередь подтверждений (AWAITING_APPROVAL): команды и доставка файлов."""
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
@@ -48,20 +30,27 @@ class Pending:
 
 class ApprovalStore:
     def __init__(self, mask_fn=None):
-        self._mask = mask_fn or (lambda s: s)
+        self._mask = mask_fn or (lambda s, a=None: s)
         self._lock = threading.Lock()
         self._pending: dict[str, Pending] = {}
 
     def add(self, raw: str, item=None, kind: str = "cmd",
             rewritten_masked: str | None = None,
             bypass_soft: bool = False) -> Pending:
+        if rewritten_masked is None:
+            if item:
+                # v0.5.11: маскируем только те секреты, что есть в item.rewritten
+                aliases = set(re.findall(r"\{\{([a-z0-9_]+)\}\}", item.rewritten))
+                rewritten_masked = self._mask(item.rewritten, aliases)
+            else:
+                rewritten_masked = ""
+
         p = Pending(
             id=f"apr_{uuid.uuid4().hex[:10]}",
             code=f"{secrets.randbelow(100):02d}",            
             raw=raw,
             item=item,
-            rewritten_masked=rewritten_masked if rewritten_masked is not None
-                             else (self._mask(item.rewritten) if item else ""),
+            rewritten_masked=rewritten_masked,
             tier=item.tier if item else ("write" if kind == "file" else "unknown"),
             action=item.action if item else "confirm_id",
             rule=item.rule if item else f"kind:{kind}",
@@ -81,7 +70,6 @@ class ApprovalStore:
             return self._pending.pop(approval_id, None)
     
     def add_back(self, p: Pending) -> None:
-        """Вернуть карточку в очередь (неверный пин / terminal busy) — не терять."""
         with self._lock:
             self._pending[p.id] = p    
 
@@ -92,7 +80,9 @@ class ApprovalStore:
                 return None
             p.raw = raw
             p.item = item
-            p.rewritten_masked = self._mask(item.rewritten)
+            # v0.5.11: маскируем только плейсхолдеры из новой команды
+            aliases = set(re.findall(r"\{\{([a-z0-9_]+)\}\}", item.rewritten))
+            p.rewritten_masked = self._mask(item.rewritten, aliases)
             p.tier, p.action, p.rule = item.tier, item.action, item.rule
             p.edited = True
             return p
