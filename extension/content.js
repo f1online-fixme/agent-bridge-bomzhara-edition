@@ -1,11 +1,7 @@
-/* v18.0: Адаптеры вынесены в config/adapters.json на сервере.
-   Content.js запрашивает их через SW и собирает объекты on-the-fly.
-   Если сервер недоступен, используются захардкоженные DEFAULT_ADAPTERS. */
-console.log("[bridge-ext] content v18.0", location.hostname);
+/* v18.1: grabLast теперь ищет команду не только в последнем сообщении,
+   но и в предыдущих (на случай, если последнее — просто текстовый отчёт). */
+console.log("[bridge-ext] content v18.1", location.hostname);
 
-// ---------------------------------------------------------
-// ДЕФОЛТНЫЕ АДАПТЕРЫ (если сервер недоступен)
-// ---------------------------------------------------------
 const DEFAULT_ADAPTERS = {
   "chat.z.ai": {
     name: "zai",
@@ -61,7 +57,7 @@ const DEFAULT_ADAPTERS = {
 };
 
 const HOST = location.hostname.replace(/^www\./, "");
-let ADAPTER = DEFAULT_ADAPTERS[HOST]; // будет перезаписан при получении с сервера
+let ADAPTER = DEFAULT_ADAPTERS[HOST];
 
 const ADAPTER_KEY = {
   "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt",
@@ -69,9 +65,6 @@ const ADAPTER_KEY = {
   "chat.deepseek.com": "ad_deepseek"
 }[HOST];
 
-// ---------------------------------------------------------
-// ДВИЖОК СБОРКИ АДАПТЕРА
-// ---------------------------------------------------------
 function buildAdapter(cfg) {
   if (!cfg) return null;
   return {
@@ -82,6 +75,14 @@ function buildAdapter(cfg) {
         if (els.length) return els.pop();
       }
       return null;
+    },
+    allMsgs: () => {
+      // v18.1: возвращает список всех найденных сообщений (для grabLast)
+      for (const sel of cfg.last_msg) {
+        const els = [...document.querySelectorAll(sel)];
+        if (els.length) return els;
+      }
+      return [];
     },
     blocks: (el) => {
       const out = [];
@@ -127,9 +128,6 @@ function buildAdapter(cfg) {
   };
 }
 
-// ---------------------------------------------------------
-// ОСНОВНАЯ ЛОГИКА
-// ---------------------------------------------------------
 if (!ADAPTER) { console.warn("[bridge-ext] домен без адаптера:", HOST); }
 else {
   chrome.storage.local.get(["ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"]).then((st) => {
@@ -161,19 +159,17 @@ else {
       try { return !!chrome.runtime && !!chrome.runtime.id; } catch { return false; }
     }
 
-    // 1. Получаем токен
     if (ctxAlive()) {
       chrome.runtime.sendMessage({ type: "getToken" }, (r) => {
         BRIDGE_TOKEN = (r && r.token) || "";
         syncBypassLevel();
         
-        // 2. Запрашиваем актуальные адаптеры с сервера
         chrome.runtime.sendMessage({ type: "getAdapters" }, (res) => {
             if (res && res.ok && res.adapters && res.adapters[HOST]) {
                 const dynAdapter = buildAdapter(res.adapters[HOST]);
                 if (dynAdapter) {
                     ADAPTER = dynAdapter;
-                    console.log("[bridge-ext] адаптеры успешно загружены с сервера для", HOST);
+                    console.log("[bridge-ext] адаптеры загружены с сервера для", HOST);
                 }
             }
         });
@@ -266,7 +262,7 @@ else {
       for (const b of blocks) {
         const body = normalize(b);
         if (!body) continue;
-        if (!/^@[a-z0-9_]+\s/i.test(body) && !/^jobs\s/i.test(body)) continue; // Жесткий фильтр
+        if (!/^@[a-z0-9_]+\s/i.test(body) && !/^jobs\s/i.test(body)) continue;
         if (body.startsWith("@file ") || /^@[a-z0-9_]+\(/i.test(body)) continue;
         if (hasDecorativeOutsideQuotes(body) || /;\s*$/.test(body) || body.length > 8000) continue;
         out.push({ kind: "cmd", body });
@@ -383,15 +379,25 @@ else {
       if (msg.type === "grabLast") {
         if (window.__BRIDGE_DISABLED__) { sendResponse({ ok: false, reason: "адаптер выключен" }); return true; }
         if (busy) { sendResponse({ ok: false, reason: "терминал занят" }); return true; }
-        const m = ADAPTER.lastMsg();
-        if (!m) { sendResponse({ ok: false, reason: "нет сообщений" }); return true; }
-        const blocks = extractCommands(m);
-        if (!blocks.length) { sendResponse({ ok: false, reason: "нет команды в блоке" }); return true; }
-        const body = blocks[blocks.length - 1].body;
-        const h = hash(body);
-        lastHash = h; lastCmdEl = m; lastCmdBody = body; recentCmds.set(body, Date.now());
-        dispatchCmd(body, h);
-        sendResponse({ ok: true, body });
+        
+        // v18.1: ищем команду начиная с последнего сообщения и двигаясь вверх
+        const msgs = ADAPTER.allMsgs ? ADAPTER.allMsgs() : [];
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            const m = msgs[i];
+            if (!m) continue;
+            const blocks = extractCommands(m);
+            if (blocks.length) {
+                const body = blocks[blocks.length - 1].body;
+                const h = hash(body);
+                lastHash = h; lastCmdEl = m; lastCmdBody = body; recentCmds.set(body, Date.now());
+                console.log("[bridge-ext] grabLast: отправляю", body.slice(0, 80));
+                dispatchCmd(body, h);
+                sendResponse({ ok: true, body });
+                return true;
+            }
+        }
+        
+        sendResponse({ ok: false, reason: "команда не найдена ни в одном сообщении" });
         return true;
       }
     });

@@ -8,16 +8,27 @@
   #t { flex: 1; min-width: 0; box-sizing: border-box; padding: 6px; margin-top: 6px; }
   #t-toggle { margin-top: 6px; padding: 6px 8px; cursor: pointer; }
   button { padding: 6px 14px; margin-top: 8px; cursor: pointer; }
-  #s { width: 100%; }
+  #s { width: 100%; margin-top: 8px; }
   #st { margin-left: 8px; color: #2a7; }
   .row { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ddd; }
   label { display: flex; gap: 6px; align-items: center; margin-top: 6px; cursor: pointer; }
   .info { margin-top: 10px; color: #666; font-size: 12px; }
   
-  #grab-last { width: 100%; margin-top: 0; }
+  /* v18: grab button - compact square */
+  #grab-last {
+    width: 32px; height: 32px; padding: 0; margin: 0;
+    font-size: 18px; line-height: 1; flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 6px;
+  }
+  #grab-label {
+    cursor: pointer; user-select: none; font-weight: 500;
+  }
+  #grab-label:hover { color: #2563eb; }
   #grab-status {
-    display: block; margin-top: 6px; font-size: 12px; color: #999; min-height: 15px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    font-size: 11px; color: #999;
+    flex: 1; min-width: 0; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
   }
   #grab-status.ok { color: #2a7; }
   #grab-status.err { color: #c33; }
@@ -63,14 +74,17 @@
 </div>
 
 <div class="row">
-  <button id="s" data-i18n="btn-apply">Apply</button>
-  <span id="st"></span>
+  <div style="display:flex; align-items:center; gap:8px; margin-top:4px">
+    <button id="grab-last" type="button" title="Extract the last command from the active chat tab and send it to the bridge">⌂</button>
+    <span id="grab-label" data-i18n="btn-grab">Grab command</span>
+    <span id="grab-status"></span>
+  </div>
+  <div class="info" data-i18n="grab-hint">Works on the <b>active tab</b> of the chat. Ignores deduplication — allows re-grabbing without F5.</div>
 </div>
 
 <div class="row">
-  <button id="grab-last" data-i18n="btn-grab" title="Extract the last command from the active chat tab and send it to the bridge">📥 Grab command</button>
-  <span id="grab-status"></span>
-  <div class="info" data-i18n="grab-hint">Works on the <b>active tab</b> of the chat. Ignores deduplication — allows re-grabbing without F5.</div>
+  <button id="s" data-i18n="btn-apply">Apply</button>
+  <span id="st"></span>
 </div>
 
 <script src="popup.js"></script>

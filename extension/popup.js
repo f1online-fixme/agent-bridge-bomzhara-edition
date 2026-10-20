@@ -1,5 +1,5 @@
-// v18: добавлен китайский язык (zh).
-console.log("[popup] v18");
+// v19: Grab кнопка стала иконкой слева (квадрат), Apply перенесена в самый низ.
+console.log("[popup] v19");
 
 const st = document.getElementById("st");
 const srvStatus = document.getElementById("srv-status");
@@ -13,7 +13,7 @@ const i18n = {
     "adapters-label": "Adapters:",
     "adapters-hint": "Disabled adapter is not active on its website.",
     "btn-apply": "Apply",
-    "btn-grab": "📥 Grab command",
+    "btn-grab": "Grab command",
     "grab-hint": "Works on the <b>active tab</b> of the chat. Ignores deduplication — allows re-grabbing without F5.",
     "msg-checking": "checking…",
     "msg-starting": "starting…",
@@ -33,7 +33,7 @@ const i18n = {
     "adapters-label": "Адаптеры:",
     "adapters-hint": "Выключенный адаптер не активен на своём сайте.",
     "btn-apply": "Применить",
-    "btn-grab": "📥 Подхватить команду",
+    "btn-grab": "Подхватить команду",
     "grab-hint": "Работает на <b>активной вкладке</b> чата. Игнорирует дедуп — можно переиграть подхват без F5.",
     "msg-checking": "проверяю…",
     "msg-starting": "запускается…",
@@ -53,7 +53,7 @@ const i18n = {
     "adapters-label": "适配器:",
     "adapters-hint": "禁用的适配器在其网站上不活跃。",
     "btn-apply": "应用",
-    "btn-grab": "📥 抓取命令",
+    "btn-grab": "抓取命令",
     "grab-hint": "作用于聊天的 <b>活动标签页</b>。忽略去重 —— 无需刷新页面即可重新抓取。",
     "msg-checking": "检查中…",
     "msg-starting": "启动中…",
@@ -183,31 +183,35 @@ document.getElementById("lang-select").onchange = (e) => {
   applyLanguage();
 };
 
+// v19: кнопка «Подхватить команду» теперь иконка, но клик по label тоже работает
 const grabBtn = document.getElementById("grab-last");
+const grabLabel = document.getElementById("grab-label");
 const grabStatus = document.getElementById("grab-status");
-if (grabBtn) {
-  grabBtn.onclick = async () => {
-    if (!grabStatus) return;
-    grabStatus.textContent = "…";
-    grabStatus.className = "";
-    grabBtn.disabled = true;
-    try {
-      const r = await chrome.runtime.sendMessage({ type: "grabLast" })
-        .catch((e) => ({ ok: false, reason: e.message }));
-      if (r && r.ok) {
-        grabStatus.textContent = t("msg-grab-ok") + (r.body || "").slice(0, 60);
-        grabStatus.title = r.body || "";
-        grabStatus.className = "ok";
-      } else {
-        grabStatus.textContent = t("msg-grab-err") + ((r && r.reason) || "not found");
-        grabStatus.removeAttribute("title");
-        grabStatus.className = "err";
-      }
-    } finally {
-      grabBtn.disabled = false;
-      setTimeout(() => { grabStatus.textContent = ""; }, 6000);
+
+async function doGrab() {
+  if (!grabStatus || !grabBtn) return;
+  grabStatus.textContent = "…";
+  grabStatus.className = "";
+  grabBtn.disabled = true;
+  try {
+    const r = await chrome.runtime.sendMessage({ type: "grabLast" })
+      .catch((e) => ({ ok: false, reason: e.message }));
+    if (r && r.ok) {
+      grabStatus.textContent = t("msg-grab-ok") + (r.body || "").slice(0, 40);
+      grabStatus.title = r.body || "";
+      grabStatus.className = "ok";
+    } else {
+      grabStatus.textContent = t("msg-grab-err") + ((r && r.reason) || "not found");
+      grabStatus.removeAttribute("title");
+      grabStatus.className = "err";
     }
-  };
+  } finally {
+    grabBtn.disabled = false;
+    setTimeout(() => { grabStatus.textContent = ""; }, 6000);
+  }
 }
+
+if (grabBtn) grabBtn.onclick = doGrab;
+if (grabLabel) grabLabel.onclick = doGrab;
 
 loadAll();

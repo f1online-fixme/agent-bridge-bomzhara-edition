@@ -1,10 +1,8 @@
 """Секреты: {{alias}} → значение. Подстановка только в момент исполнения,
 маскирование — во всём, что уходит в журнал/через API.
 
-v0.5.8: resolve() теперь возвращает (текст, set[aliases]). mask() принимает
-необязательный aliases: маскирует только указанные секреты (контекстное
-маскирование). Это фиксит баг, когда пароль от одной цели маскировал
-цифры/слова в выводе команды для другой цели.
+v0.5.12: маскирование не затрагивает цифры внутри IP-адресов и версий
+(добавлена точка в lookbehind/lookahead).
 """
 from __future__ import annotations
 
@@ -44,14 +42,13 @@ class SecretVault:
         return resolved, used
 
     def mask(self, text: str, aliases: set[str] | None = None) -> str:
-        """Если aliases передан — маскирует только их.
-        Если aliases is None — маскирует все (обратная совместимость)."""
         for name, v in self._values.items():
             if not v:
                 continue
             if aliases is not None and name not in aliases:
                 continue
-            # lookarounds не дают зацепить подстроку внутри слова/числа
-            pattern = r"(?<![a-zA-Z0-9_&<>])" + re.escape(v) + r"(?![a-zA-Z0-9_])"
+            # v0.5.12: добавлена \. в lookbehind/lookahead, чтобы не маскировать
+            # цифры внутри IP (192.168.88.1) или версий (3.8.1).
+            pattern = r"(?<![a-zA-Z0-9_&<>\.])" + re.escape(v) + r"(?![a-zA-Z0-9_\.])"
             text = re.sub(pattern, "{{" + name + "}}", text)
         return text
