@@ -1,8 +1,8 @@
-"""Реестр целей: hosts.yaml + встроенная local. Селекторы @alias/@all/@all:flt.
+r"""Реестр целей: hosts.yaml + встроенная local. Селекторы @alias/@all/@all:flt.
 
-v0.5.9: Обертка routeros теперь умно парсит аргументы curl (флаги -X, -d) и 
-корректно формирует URL (путь всегда уходит в конец). Добавлен авто-заголовок 
-Content-Type: application/json для PATCH/PUT/POST.
+v0.5.15: Исправлен SyntaxError в докстринге (добавлен raw-префикс r).
+Разрешены обратные слэши в user (для MicrosoftAccount\user).
+Добавлено экранирование одинарных кавычек для PSCredential.
 """
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from dataclasses import dataclass
 import yaml
 
 _HOST_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_USER_RE = re.compile(r"^[a-z_][a-z0-9._-]*$", re.I)
+# v0.5.15: добавлен \ для префиксов вида MicrosoftAccount\user или DOMAIN\user
+_USER_RE = re.compile(r"^[a-z0-9_][a-z0-9._@\\-]*$", re.I)
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _RAW_RE = re.compile(r"^@([a-z0-9_:]+)\s*(.*)$", re.S)
 
@@ -154,7 +155,8 @@ def rewrite(target: Target, command: str) -> str:
                   "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-T"]
         if target.tty:
             parts.append("-t")
-        parts += [f"{target.user}@{target.host}", f"'{q}'"]
+        
+        parts += [f"'{target.user}@{target.host}'", f"'{q}'"]
         return " ".join(parts)
 
     if target.type == "winrm":
@@ -176,7 +178,9 @@ def rewrite(target: Target, command: str) -> str:
         cred_part = ""
         cred_arg = ""
         if target.password_alias:
-            cred_part = f"$p = New-Object System.Management.Automation.PSCredential('{target.user}', (ConvertTo-SecureString '{{{{{target.password_alias}}}}}' -AsPlainText -Force)); "
+            # v0.5.15: экранируем одинарные кавычки в логине для PS
+            safe_user = target.user.replace("'", "''")
+            cred_part = f"$p = New-Object System.Management.Automation.PSCredential('{safe_user}', (ConvertTo-SecureString '{{{{{target.password_alias}}}}}' -AsPlainText -Force)); "
             cred_arg = "-Credential $p"
 
         return (
@@ -205,27 +209,19 @@ def rewrite(target: Target, command: str) -> str:
         auth = f"-u '{target.user}:{{{{{target.password_alias}}}}}'" if target.password_alias else ""
         path = command.strip()
         
-        # Если это чистый GET-запрос (начинается с /)
         if path.startswith("/"):
             return f"curl -sk {auth} {target.protocol}://{target.host}/rest{path}"
-            
-        # Если передан полный URL
         if "http://" in path or "https://" in path:
              return f"curl -sk {auth} {path}"
              
-        # Если передана команда с флагами curl, ищем путь в конце
         m = re.search(r'(?:^|\s)(/[^\s]+)\s*$', path)
         if m:
             rest_path = m.group(1)
             prefix = path[:m.start()].strip()
-            
-            # Добавляем Content-Type для мутаций, если его нет
             if re.search(r'-X\s+(PATCH|PUT|POST)', prefix, re.I) and '-H' not in prefix:
                 prefix += ' -H "Content-Type: application/json"'
-                
             return f"curl -sk {auth} {prefix} {target.protocol}://{target.host}/rest{rest_path}"
             
-        # Fallback
         return f"curl -sk {auth} {target.protocol}://{target.host}/rest/{path}"
 
     raise ConfigError(f"неизвестный тип цели: {target.type}")
