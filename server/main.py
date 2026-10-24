@@ -1,13 +1,4 @@
-"""FastAPI-слой agent-bridge: приложение, lifespan, роуты.
-
-Всё состояние и сервисы живут в server/runtime.py и доступны через ctx.*.
-Здесь — только транспорт: app, lifespan (сборка ctx), require_token, CORS,
-роуты, mount, uvicorn.run.
-
-Правило: mount("/", StaticFiles(...)) обязан быть последним — всё, что
-зарегистрировано после него, никогда не получит запрос (см. tests/
-test_app_structure.py::test_catchall_mount_is_last).
-"""
+"""FastAPI-слой agent-bridge: приложение, lifespan, роуты."""
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +8,9 @@ import os
 import shutil
 import subprocess
 import time
+import threading
+import hashlib
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -37,39 +31,61 @@ from server.state.store import ApprovalStore
 from server.terminal.session import TerminalSession
 
 from server.runtime import (
-    AllQueue,
-    ApproveRequest,
-    BypassRequest,
-    BypassState,
-    EditRequest,
-    EventBus,
-    ExecRequest,
-    ExtCommandRequest,
-    ExtExecRequest,
-    ExtFileRequest,
-    FileRequest,
-    FileValidationError,
-    HeartbeatRequest,
-    History,
-    RejectRequest,
-    StatsResetRequest,
-    TypeRequest,
-    _create_file_approval,
-    _format_chat_reply,
-    _plan_or_422,
-    _raw_of,
-    _short_cmd,
-    bypass_allows,
-    ctx,
-    execute,
-    ext_dedup,
-    format_pending_reply,
-    handle_jobs,
-    is_jobs_command,
-    rec_view,
+    AllQueue, ApproveRequest, BypassRequest, BypassState, EditRequest,
+    EventBus, ExecRequest, ExtCommandRequest, ExtExecRequest, ExtFileRequest,
+    FileRequest, FileValidationError, HeartbeatRequest, History, RejectRequest,
+    StatsResetRequest, TypeRequest, _create_file_approval, _format_chat_reply,
+    _plan_or_422, _raw_of, _short_cmd, bypass_allows, ctx, execute, ext_dedup,
+    format_pending_reply, handle_jobs, is_jobs_command, rec_view,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+
+def reload_config():
+    """v0.6.0: динамическая перезагрузка hosts/secrets/policies."""
+    try:
+        vault = SecretVault(ROOT / "config" / "secrets.yaml")
+        policies = load_yaml(ROOT / "config" / "policies.yaml")
+        policy = PolicyEngine(policies)
+        registry = TargetRegistry(ROOT / "config" / "hosts.yaml")
+        pipeline = Pipeline(registry, policy, vault)
+        
+        ctx.vault = vault
+        ctx.registry = registry
+        ctx.pipeline = pipeline
+        
+        if ctx.runner:
+            ctx.runner.mask_fn = vault.mask
+        if ctx.approvals:
+            ctx.approvals._mask = vault.mask
+            
+        print("[bridge] configs reloaded (hosts.yaml, secrets.yaml, policies.yaml)")
+    except Exception as e:
+        print(f"[bridge] config reload failed: {e}")
+
+def _watch_configs():
+    """Фоновый поток: следит за изменением конфигов и вызывает reload_config."""
+    paths = [
+        ROOT / "config" / "hosts.yaml",
+        ROOT / "config" / "secrets.yaml",
+        ROOT / "config" / "policies.yaml"
+    ]
+    mtimes = {}
+    for p in paths:
+        if p.exists():
+            mtimes[p] = p.stat().st_mtime
+            
+    while True:
+        time.sleep(2)
+        changed = False
+        for p in paths:
+            if p.exists():
+                m = p.stat().st_mtime
+                if mtimes.get(p, 0) != m:
+                    mtimes[p] = m
+                    changed = True
+        if changed:
+            reload_config()
 
 
 def _probe(path: Path) -> bool:
@@ -161,6 +177,10 @@ async def lifespan(app: FastAPI):
     pid_path.write_text(str(os.getpid()))
     print(f"[bridge] PID: {os.getpid()} → {pid_path}")
 
+    # v0.6.0: запуск фонового watcher конфигов
+    threading.Thread(target=_watch_configs, daemon=True, name="cfg-watch").start()
+    print("[bridge] watcher конфигов запущен (hot-reload hosts/secrets/policies)")
+
     print(f"[bridge] готов: http://{cfg['server']['host']}:{cfg['server']['port']}")
     yield
     session.close()
@@ -171,15 +191,13 @@ async def lifespan(app: FastAPI):
         print("[bridge] PID-файл удалён")
 
 
-app = FastAPI(title="agent-bridge", version="0.4.2", lifespan=lifespan)
-
+app = FastAPI(title="agent-bridge", version="0.6.0", lifespan=lifespan)
 
 def require_token(request: Request) -> None:
     cfg = ctx.cfg
     hdr = request.headers.get(cfg["auth"]["header"], "")
     if not hmac.compare_digest(str(hdr), str(cfg["auth"]["token"])):
         raise HTTPException(403, "bad token")
-
 
 app.add_middleware(
     CORSMiddleware,
@@ -188,13 +206,11 @@ app.add_middleware(
     allow_headers=["X-Bridge-Token"],
 )
 
-
 # ============================== Служебные =====================================
 @app.post("/api/stats/reset")
 def api_stats_reset(_: None = Depends(require_token)):
     ctx.stats.reset()
     return {"reset": True}
-
 
 @app.get("/api/health")
 def health(_: None = Depends(require_token)):
@@ -204,7 +220,6 @@ def health(_: None = Depends(require_token)):
             "shell_alive": s.is_alive(), "ready": s.ready.is_set(),
             "busy": r.busy(), "current": r.current_id, "paused": ctx.paused,
             "events_len": ctx.bus._next_id - 1}
-
 
 @app.get("/api/state")
 def api_state(_: None = Depends(require_token)):
@@ -227,7 +242,6 @@ def api_state(_: None = Depends(require_token)):
                    for x in list(r.records.values())[-15:][::-1]],
     }
 
-
 # ================================= План =======================================
 @app.post("/api/plan")
 def api_plan(req: ExecRequest, _: None = Depends(require_token)):
@@ -240,11 +254,9 @@ def api_plan(req: ExecRequest, _: None = Depends(require_token)):
         "issues": [{"code": i.code, "message": i.message} for i in plan.issues],
     }
 
-
 # ============================ Исполнение команд ===============================
 @app.post("/api/exec")
 async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
-    """auto → исполнение; confirm/confirm_id → карточка; @all → карточка серии."""
     if ctx.paused:
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     raw = _raw_of(req)
@@ -286,10 +298,8 @@ async def api_exec(req: ExecRequest, _: None = Depends(require_token)):
                 "tier": ap.tier, "action": ap.action, "rewritten": ap.rewritten_masked}
     return await execute(raw, item, approved=True, wait_seconds=req.wait_seconds)
 
-
 @app.post("/api/approve")
 async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
-    """Пин-подтверждение. Идемпотентно. bypass_soft: пин не требуется."""
     if ctx.paused:
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     ap = ctx.approvals.pop(req.id)
@@ -356,7 +366,6 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
                     output_tail=res["output_tail"], reply_text=reply_text)
     return res
 
-
 @app.post("/api/reject")
 def api_reject(req: RejectRequest, _: None = Depends(require_token)):
     ap = ctx.approvals.pop(req.id)
@@ -370,7 +379,6 @@ def api_reject(req: RejectRequest, _: None = Depends(require_token)):
                     adapter=ap.meta.get("adapter"))
     ctx.journal.append({"event": "approval_rejected", "approval_id": ap.id, "raw": ap.raw})
     return {"rejected": ap.id}
-
 
 @app.post("/api/edit")
 async def api_edit(req: EditRequest, _: None = Depends(require_token)):
@@ -391,7 +399,6 @@ async def api_edit(req: EditRequest, _: None = Depends(require_token)):
                         "raw_old": ap.raw, "raw_new": req.raw})
     return {"edited": updated.id, "action": updated.action, "rewritten": updated.rewritten_masked}
 
-
 # ============================ Kill / resume ===================================
 @app.post("/api/kill")
 def api_kill(_: None = Depends(require_token)):
@@ -404,13 +411,11 @@ def api_kill(_: None = Depends(require_token)):
     ctx.bus.publish("killed", interrupted=interrupted, cleared=cleared)
     return {"paused": True, "interrupted": interrupted, "cleared": cleared}
 
-
 @app.post("/api/resume")
 def api_resume(_: None = Depends(require_token)):
     ctx.paused = False
     ctx.journal.append({"event": "resume"})
     return {"paused": False}
-
 
 # ================================ BYPASS ======================================
 @app.post("/api/bypass/on")
@@ -422,7 +427,6 @@ def api_bypass_on(req: BypassRequest, _: None = Depends(require_token)):
     ctx.bus.publish("bypass_on", level=req.level, prod_ok=req.prod_ok)
     return {"bypass": "on", "level": req.level, "prod_ok": req.prod_ok}
 
-
 @app.post("/api/bypass/off")
 def api_bypass_off(_: None = Depends(require_token)):
     bp = ctx.bypass
@@ -433,34 +437,26 @@ def api_bypass_off(_: None = Depends(require_token)):
         ctx.bus.publish("bypass_off")
     return {"bypass": "off"}
 
-
 # ================================ Терминал ====================================
 @app.get("/api/term")
 async def api_term(request: Request, since: int = -1, _: None = Depends(require_token)):
     ROTATE_SEC = 25.0
-
     async def gen():
         raw = ctx.session.raw
         last_id = request.headers.get("last-event-id")
         if last_id is not None:
-            try:
-                pos = int(last_id)
-            except ValueError:
-                pos = max(0, len(raw) - 4096)
+            try: pos = int(last_id)
+            except ValueError: pos = max(0, len(raw) - 4096)
         else:
             pos = max(0, len(raw) - 4096) if since < 0 else max(since, 0)
-
         if since < 0 and last_id is None:
             txt, end = raw.since_pair(pos)
             nl = txt.find("\n")
-            if nl > 0:
-                pos += nl + 1
-
+            if nl > 0: pos += nl + 1
         deadline = time.monotonic() + ROTATE_SEC
         last_beat = time.monotonic()
         while True:
-            if await request.is_disconnected():
-                return
+            if await request.is_disconnected(): return
             chunk, end = raw.since_pair(pos)
             if end > pos:
                 pos = end
@@ -469,184 +465,123 @@ async def api_term(request: Request, since: int = -1, _: None = Depends(require_
             elif time.monotonic() - last_beat > 15:
                 yield ": ping\n\n"
                 last_beat = time.monotonic()
-            if time.monotonic() > deadline:
-                return
+            if time.monotonic() > deadline: return
             await asyncio.sleep(0.08)
-
-    return StreamingResponse(gen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache"})
-
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 @app.get("/api/exec/{exec_id}")
 def api_exec_get(exec_id: str, _: None = Depends(require_token)):
     rec = ctx.runner.records.get(exec_id)
-    if not rec:
-        raise HTTPException(404, "unknown exec_id")
+    if not rec: raise HTTPException(404, "unknown exec_id")
     return rec_view(rec, ctx.vault)
-
 
 @app.get("/api/execs")
 def api_execs(_: None = Depends(require_token)):
     return [rec_view(r, ctx.vault) for r in ctx.runner.records.values()]
 
-
 @app.post("/api/type")
 def api_type(req: TypeRequest, _: None = Depends(require_token)):
     if req.text:
-        try:
-            ctx.runner.type_text(req.text, req.submit)
-        except RuntimeError as e:
-            raise HTTPException(503, str(e))
+        try: ctx.runner.type_text(req.text, req.submit)
+        except RuntimeError as e: raise HTTPException(503, str(e))
     return {"ok": True}
-
 
 @app.post("/api/interrupt")
 def api_interrupt(_: None = Depends(require_token)):
     return {"interrupted": ctx.runner.interrupt()}
 
-
 @app.get("/api/screen")
 def api_screen(lines: int = 30, _: None = Depends(require_token)):
     return {"lines": ctx.session.tail_lines(min(max(lines, 1), 200))}
 
-
 # ================================ Файлы =======================================
 @app.post("/api/file")
 def api_file(req: FileRequest, _: None = Depends(require_token)):
-    if ctx.paused:
-        raise HTTPException(429, "paused (kill switch) — /api/resume")
-    if req.target != "local":
-        raise HTTPException(422, "доставка на ssh-цели — этап 4")
-    try:
-        ap = _create_file_approval(req.path, req.content)
-    except FileValidationError as e:
-        raise HTTPException(422, str(e))
+    if ctx.paused: raise HTTPException(429, "paused (kill switch) — /api/resume")
+    if req.target != "local": raise HTTPException(422, "доставка на ssh-цели — этап 4")
+    try: ap = _create_file_approval(req.path, req.content)
+    except FileValidationError as e: raise HTTPException(422, str(e))
     return {"status": "awaiting_approval", "approval_id": ap.id, "code": ap.code,
             "path": ap.meta["path"], "existed": ap.meta["existed"]}
-
 
 # ================================ История =====================================
 @app.get("/api/history")
 def api_history(q: str = "", limit: int = 150, _: None = Depends(require_token)):
     return {"items": ctx.history.view(q or None, limit)}
 
-
 @app.post("/api/history/clear")
 def api_history_clear(_: None = Depends(require_token)):
     ctx.history.clear_view()
     return {"cleared": True}
 
-
 # ============================= ext-эндпоинты ==================================
 @app.post("/ext/heartbeat")
 def ext_heartbeat(req: HeartbeatRequest, _: None = Depends(require_token)):
-    ctx.adapters[req.adapter] = {
-        "selectors_ok": req.selectors_ok, "url": req.url, "ts": time.time()}
+    ctx.adapters[req.adapter] = {"selectors_ok": req.selectors_ok, "url": req.url, "ts": time.time()}
     return {"ok": True}
-
 
 @app.get("/ext/events")
 async def ext_events(request: Request, since: int = 0, _: None = Depends(require_token)):
     ROTATE_SEC = 25.0
-
     async def gen():
         pos = max(0, since)
         deadline = time.monotonic() + ROTATE_SEC
         while True:
-            if await request.is_disconnected():
-                return
+            if await request.is_disconnected(): return
             for e in ctx.bus.since(pos):
                 pos = e["id"]
                 yield f"id: {pos}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
-            if time.monotonic() > deadline:
-                return
-            if not ctx.bus.since(pos):
-                ctx.bus.wait(0.3)
+            if time.monotonic() > deadline: return
+            if not ctx.bus.since(pos): ctx.bus.wait(0.3)
             await asyncio.sleep(0.05)
-
-    return StreamingResponse(gen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache"})
-
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 @app.get("/ext/events_since/{since}")
 def ext_events_since(since: int, _: None = Depends(require_token)):
     return {"events": ctx.bus.since(max(0, since))}
 
+@app.get("/ext/adapters")
+def ext_adapters(_: None = Depends(require_token)):
+    """Отдаёт config/adapters.json для динамического обновления селекторов."""
+    path = ROOT / "config" / "adapters.json"
+    if not path.exists(): return {"error": "adapters.json not found"}
+    try: return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e: return {"error": str(e)}
 
 @app.post("/ext/command")
 def ext_command(req: ExtCommandRequest, request: Request, _: None = Depends(require_token)):
-    """MVP read-only: команда из чата → план в ЖУРНАЛ. Не исполняется никогда."""
     origin = request.headers.get("origin", "")
-    if not origin.startswith("chrome-extension://"):
-        raise HTTPException(403, f"bad origin: {origin or 'none'}")
-
-    if ext_dedup(req.msg_hash):
-        return {"ok": True, "duplicate": True}
-
+    if not origin.startswith("chrome-extension://"): raise HTTPException(403, f"bad origin: {origin or 'none'}")
+    if ext_dedup(req.msg_hash): return {"ok": True, "duplicate": True}
     plan = ctx.pipeline.plan(req.raw.strip())
     issues = [{"code": i.code, "message": i.message} for i in plan.issues]
     item = plan.items[0] if plan.items else None
-    ctx.journal.append({
-        "event": "ext_command", "adapter": req.adapter, "raw": req.raw,
-        "msg_hash": req.msg_hash, "url": req.url,
-        "target": item.target_name if item else None,
-        "tier": item.tier if item else None,
-        "action": item.action if item else None,
-        "issues": issues,
-    })
-    if issues:
-        reply = "[bridge] ✗ отклонено валидатором: " + \
-                "; ".join(f"{i['code']}: {i['message']}" for i in issues)
-    elif item:
-        reply = (f"[bridge] план принят (НЕ исполнен): @{item.target_name} "
-                 f"{item.tier}→{item.action} · {item.rule}. "
-                 f"Исполнение — в панели: форма или карточка.")
-    else:
-        reply = "[bridge] план пуст — цель не распознана"
+    ctx.journal.append({"event": "ext_command", "adapter": req.adapter, "raw": req.raw,
+                        "msg_hash": req.msg_hash, "url": req.url,
+                        "target": item.target_name if item else None,
+                        "tier": item.tier if item else None,
+                        "action": item.action if item else None, "issues": issues})
+    if issues: reply = "[bridge] ✗ отклонено валидатором: " + "; ".join(f"{i['code']}: {i['message']}" for i in issues)
+    elif item: reply = f"[bridge] план принят (НЕ исполнен): @{item.target_name} {item.tier}→{item.action} · {item.rule}. Исполнение — в панели."
+    else: reply = "[bridge] план пуст — цель не распознана"
     return {"ok": True, "duplicate": False, "reply_text": reply}
-
 
 @app.post("/ext/exec")
 async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(require_token)):
-    """Команда из чата → полный цикл. auto/BYPASS → исполнение через execute();
-    иначе карточка. Дедуп: то же сообщение в 90-секундном окне = дубль.
-
-    v0.4.2: перед дедупом и pipeline.plan ловим jobs-команды
-    (@<target> jobs status|wait|type|kill <exec_id> [arg]) — они идут
-    на отдельный обработчик handle_jobs, минуя дедуп и без изменения
-    exec-состояния терминала. Это позволяет модели продолжать работу
-    с длительной командой: узнать статус, подождать, ответить на
-    интерактив, снять задачу.
-    """
     origin = request.headers.get("origin", "")
-    if not origin.startswith("chrome-extension://"):
-        raise HTTPException(403, f"bad origin: {origin or 'none'}")
-    if ctx.paused:
-        return {"ok": False, "reply_text": "[bridge] ⏸ пауза (kill switch) — /api/resume"}
-
+    if not origin.startswith("chrome-extension://"): raise HTTPException(403, f"bad origin: {origin or 'none'}")
+    if ctx.paused: return {"ok": False, "reply_text": "[bridge] ⏸ пауза (kill switch) — /api/resume"}
+    
     raw = (req.raw or "").strip()
-
-    # --- jobs-команды: мимо дедупа и pipeline ---
     m = is_jobs_command(raw)
-    if m:
-        return await handle_jobs(
-            op=m.group("op"),
-            exec_id=m.group("exec_id"),
-            arg=m.group("arg") or "",
-            adapter=req.adapter,
-        )
-
-    if ext_dedup(req.msg_hash):
-        return {"ok": True, "duplicate": True}
+    if m: return await handle_jobs(op=m.group("op"), exec_id=m.group("exec_id"), arg=m.group("arg") or "", adapter=req.adapter)
+    if ext_dedup(req.msg_hash): return {"ok": True, "duplicate": True}
 
     plan = ctx.pipeline.plan(raw)
     issues = [{"code": i.code, "message": i.message} for i in plan.issues]
     if issues or len(plan.items) != 1:
-        reason = "; ".join(f"{i['code']}: {i['message']}" for i in issues) or \
-                 "multi-target/@all — исполнение через панель"
-        ctx.journal.append({"event": "ext_command", "adapter": req.adapter,
-                            "raw": raw, "msg_hash": req.msg_hash,
-                            "url": req.url, "rejected": reason})
+        reason = "; ".join(f"{i['code']}: {i['message']}" for i in issues) or "multi-target/@all — исполнение через панель"
+        ctx.journal.append({"event": "ext_command", "adapter": req.adapter, "raw": raw, "msg_hash": req.msg_hash, "url": req.url, "rejected": reason})
         return {"ok": False, "reply_text": f"[bridge] ✗ отклонено: {reason}"}
 
     item = plan.items[0]
@@ -654,98 +589,54 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
     bypass_exec = bp.active and bypass_allows(item)
 
     if (item.action == "auto" and not bp.active) or (bp.active and bypass_exec):
-        ctx.journal.append({"event": "ext_command", "adapter": req.adapter,
-                            "raw": raw, "msg_hash": req.msg_hash, "url": req.url,
-                            "target": item.target_name, "tier": item.tier,
-                            "action": item.action if bypass_exec else "auto",
+        ctx.journal.append({"event": "ext_command", "adapter": req.adapter, "raw": raw, "msg_hash": req.msg_hash, "url": req.url,
+                            "target": item.target_name, "tier": item.tier, "action": item.action if bypass_exec else "auto",
                             "executed": True, "bypass": bp.active})
-        try:
-            view = await execute(raw, item, approved=True, wait_seconds=req.wait_seconds)
-        except HTTPException as e:
-            return {"ok": False, "reply_text": f"[bridge] {e.detail}"}
-
+        try: view = await execute(raw, item, approved=True, wait_seconds=req.wait_seconds)
+        except HTTPException as e: return {"ok": False, "reply_text": f"[bridge] {e.detail}"}
+        
         exec_id = view["id"]
         if view["state"] in TERMINAL_STATES:
-            reply = _format_chat_reply(item.target_name, plan.command,
-                                       view["exit_code"], view["output_tail"])
+            reply = _format_chat_reply(item.target_name, plan.command, view["exit_code"], view["output_tail"])
         else:
-            # v0.4.2: не «не завершилась — не повторяй», а полноценный
-            # pending-ответ: RUNNING или NEEDS_INPUT + инструкции jobs.
-            reply = format_pending_reply(plan.command, view, exec_id,
-                                         req.wait_seconds)
-
-        ctx.bus.publish("exec_done", source="ext", adapter=req.adapter,
-                        exec_id=exec_id, raw=raw, target=item.target_name,
-                        state=view["state"], exit_code=view["exit_code"],
-                        output_tail=view["output_tail"], reply_text=reply)
+            reply = format_pending_reply(plan.command, view, exec_id, req.wait_seconds)
+        ctx.bus.publish("exec_done", source="ext", adapter=req.adapter, exec_id=exec_id, raw=raw, target=item.target_name,
+                        state=view["state"], exit_code=view["exit_code"], output_tail=view["output_tail"], reply_text=reply)
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 
     bypass_soft = bp.active and bp.level == "soft"
     ap = ctx.approvals.add(raw, item, bypass_soft=bypass_soft)
     ap.meta["adapter"] = req.adapter
-    ctx.history.add({"raw": raw, "target": item.target_name,
-                     "state": "awaiting", "action": item.action,
-                     "tier": item.tier})
-    ctx.journal.append({"event": "approval_created", "approval_id": ap.id,
-                        "raw": raw, "target": item.target_name,
-                        "tier": item.tier, "action": item.action,
-                        "source": "ext", "adapter": req.adapter})
+    ctx.history.add({"raw": raw, "target": item.target_name, "state": "awaiting", "action": item.action, "tier": item.tier})
+    ctx.journal.append({"event": "approval_created", "approval_id": ap.id, "raw": raw, "target": item.target_name,
+                        "tier": item.tier, "action": item.action, "source": "ext", "adapter": req.adapter})
     return {"ok": True, "executed": False, "approval_id": ap.id,
-            "reply_text": (f"[bridge] @{item.target_name} {item.tier}→{item.action} — "
-                           f"ждёт карточки в панели: введи пин {ap.code} и «Выполнить».")}
-
+            "reply_text": f"[bridge] @{item.target_name} {item.tier}→{item.action} — ждёт карточки в панели: введи пин {ap.code} и «Выполнить»."}
 
 @app.post("/ext/file")
 def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_token)):
-    """Доставка файла из чата → карточка (source=ext)."""
     origin = request.headers.get("origin", "")
-    if not origin.startswith("chrome-extension://"):
-        raise HTTPException(403, f"bad origin: {origin or 'none'}")
-    if ctx.paused:
-        return {"ok": False, "reply_text": "[bridge] ⏸ пауза — resume в панели"}
-    try:
-        ap = _create_file_approval(req.path, req.content, source="ext")
-    except FileValidationError as e:
-        return {"ok": False, "reply_text": f"[bridge] ✗ {e}"}
-    return {"ok": True, "approval_id": ap.id, "code": ap.code,
-            "path": ap.meta["path"], "existed": ap.meta["existed"]}
+    if not origin.startswith("chrome-extension://"): raise HTTPException(403, f"bad origin: {origin or 'none'}")
+    if ctx.paused: return {"ok": False, "reply_text": "[bridge] ⏸ пауза — resume в панели"}
+    try: ap = _create_file_approval(req.path, req.content, source="ext")
+    except FileValidationError as e: return {"ok": False, "reply_text": f"[bridge] ✗ {e}"}
+    return {"ok": True, "approval_id": ap.id, "code": ap.code, "path": ap.meta["path"], "existed": ap.meta["existed"]}
 
-
-@app.get("/ext/adapters")
-def ext_adapters(_: None = Depends(require_token)):
-    """Отдаёт config/adapters.json для динамического обновления селекторов."""
-    path = ROOT / "config" / "adapters.json"
-    if not path.exists():
-        return {"error": "adapters.json not found"}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception as e:
-        return {"error": str(e)}            
-
-
-# ================================ Boot ========================================
 @app.get("/api/boot")
 def api_boot(request: Request):
     host = request.headers.get("host", "")
     origin = request.headers.get("origin", "")
-    if not origin:
-        raise HTTPException(403, "boot: origin required")
+    if not origin: raise HTTPException(403, "boot: origin required")
     ext_id = ctx.cfg["auth"].get("extension_id")
-
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
     same_origin = origin == f"{proto}://{host}"
     from_extension = bool(ext_id) and origin == f"chrome-extension://{ext_id}"
-    if not (same_origin or from_extension):
-        raise HTTPException(403, "boot: origin not allowed")
+    if not (same_origin or from_extension): raise HTTPException(403, "boot: origin not allowed")
     return {"token": ctx.cfg["auth"]["token"]}
-
 
 app.mount("/", StaticFiles(directory=ROOT / "server" / "ui" / "static", html=True), name="static")
 
-
 if __name__ == "__main__":
     cfg = load_config()
-    try:
-        uvicorn.run(app, host=cfg["server"]["host"], port=cfg["server"]["port"])
-    except KeyboardInterrupt:
-        pass
+    try: uvicorn.run(app, host=cfg["server"]["host"], port=cfg["server"]["port"])
+    except KeyboardInterrupt: pass

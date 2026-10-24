@@ -25,11 +25,19 @@
     cursor: pointer; user-select: none; font-weight: 500;
   }
   #grab-label:hover { color: #2563eb; }
+  
+  /* v19: статус под кнопкой, многострочный */
   #grab-status {
+    display: block;
     font-size: 11px; color: #999;
-    flex: 1; min-width: 0; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap;
+    margin-top: 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.3;
+    max-height: 80px;
+    overflow-y: auto;
   }
+  #grab-status:empty { display: none; }
   #grab-status.ok { color: #2a7; }
   #grab-status.err { color: #c33; }
   
@@ -77,8 +85,8 @@
   <div style="display:flex; align-items:center; gap:8px; margin-top:4px">
     <button id="grab-last" type="button" title="Extract the last command from the active chat tab and send it to the bridge">⌂</button>
     <span id="grab-label" data-i18n="btn-grab">Grab command</span>
-    <span id="grab-status"></span>
   </div>
+  <div id="grab-status"></div>
   <div class="info" data-i18n="grab-hint">Works on the <b>active tab</b> of the chat. Ignores deduplication — allows re-grabbing without F5.</div>
 </div>
 

@@ -1,11 +1,10 @@
-/* v18.1: grabLast теперь ищет команду не только в последнем сообщении,
-   но и в предыдущих (на случай, если последнее — просто текстовый отчёт). */
-console.log("[bridge-ext] content v18.1", location.hostname);
+/* v18.2: добавлена диагностика в extractCommands (лог причин отбрасывания блоков). */
+console.log("[bridge-ext] content v18.2", location.hostname);
 
 const DEFAULT_ADAPTERS = {
   "chat.z.ai": {
     name: "zai",
-    last_msg: [".chat-assistant"],
+    last_msg: [".chat-assistant", ".chat-message", "div[class*=\"assistant\"]", ".markdown"],
     blocks: [
       { selector: "code:not(.codespan)", type: "text" },
       { selector: ".cm-content", type: "lines", inner: ".cm-line" }
@@ -77,7 +76,6 @@ function buildAdapter(cfg) {
       return null;
     },
     allMsgs: () => {
-      // v18.1: возвращает список всех найденных сообщений (для grabLast)
       for (const sel of cfg.last_msg) {
         const els = [...document.querySelectorAll(sel)];
         if (els.length) return els;
@@ -262,9 +260,20 @@ else {
       for (const b of blocks) {
         const body = normalize(b);
         if (!body) continue;
-        if (!/^@[a-z0-9_]+\s/i.test(body) && !/^jobs\s/i.test(body)) continue;
-        if (body.startsWith("@file ") || /^@[a-z0-9_]+\(/i.test(body)) continue;
-        if (hasDecorativeOutsideQuotes(body) || /;\s*$/.test(body) || body.length > 8000) continue;
+        
+        // v18.2: диагностика отбрасывания
+        if (!/^@[a-z0-9_]+\s/i.test(body) && !/^jobs\s/i.test(body)) {
+            console.log("[bridge-ext] блок отброшен (нет @цели или jobs):", body.slice(0, 40).replace(/\n/g, " "));
+            continue;
+        }
+        if (body.startsWith("@file ") || /^@[a-z0-9_]+\(/i.test(body)) {
+            console.log("[bridge-ext] блок отброшен (@file или декоратор):", body.slice(0, 40));
+            continue;
+        }
+        if (hasDecorativeOutsideQuotes(body) || /;\s*$/.test(body) || body.length > 8000) {
+            console.log("[bridge-ext] блок отброшен (декор, ;, или >8000):", body.slice(0, 40));
+            continue;
+        }
         out.push({ kind: "cmd", body });
       }
       return out;
@@ -380,7 +389,6 @@ else {
         if (window.__BRIDGE_DISABLED__) { sendResponse({ ok: false, reason: "адаптер выключен" }); return true; }
         if (busy) { sendResponse({ ok: false, reason: "терминал занят" }); return true; }
         
-        // v18.1: ищем команду начиная с последнего сообщения и двигаясь вверх
         const msgs = ADAPTER.allMsgs ? ADAPTER.allMsgs() : [];
         for (let i = msgs.length - 1; i >= 0; i--) {
             const m = msgs[i];
@@ -397,7 +405,7 @@ else {
             }
         }
         
-        sendResponse({ ok: false, reason: "команда не найдена ни в одном сообщении" });
+        sendResponse({ ok: false, reason: "команда не найдена (убедитесь, что блок начинается с @цели)" });
         return true;
       }
     });

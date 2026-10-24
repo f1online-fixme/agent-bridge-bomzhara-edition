@@ -1,7 +1,7 @@
 {
   "chat.z.ai": {
     "name": "zai",
-    "last_msg": [".chat-assistant"],
+    "last_msg": [".chat-assistant", ".chat-message", "div[class*=\"assistant\"]", ".markdown"],
     "blocks": [
       { "selector": "code:not(.codespan)", "type": "text" },
       { "selector": ".cm-content", "type": "lines", "inner": ".cm-line" }
@@ -53,15 +53,13 @@
       { "selector": "code-block", "type": "text" },
       { "selector": "code:not(.codespan)", "type": "text" }
     ],
-    "input": ["rich-textarea .ql-editor", "rich-textarea [contenteditable='true']", "[contenteditable=\"true\"]"],
+    "input": ["rich-textarea .ql-editor", "[contenteditable=\"true\"]"],
     "send": ["enter"]
   },
   "chat.deepseek.com": {
     "name": "deepseek",
     "last_msg": [".ds-markdown.ds-assistant-message-main-content"],
-    "blocks": [
-      { "selector": "pre", "type": "text" }
-    ],
+    "blocks": [{ "selector": "pre", "type": "text" }],
     "input": ["textarea#chat-input", "textarea"],
     "send": ["enter"]
   }

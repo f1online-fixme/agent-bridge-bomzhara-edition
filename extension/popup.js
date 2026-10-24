@@ -1,5 +1,5 @@
-// v19: Grab кнопка стала иконкой слева (квадрат), Apply перенесена в самый низ.
-console.log("[popup] v19");
+// v20: grab-status многострочный, убрана обрезка slice(0, 40).
+console.log("[popup] v20");
 
 const st = document.getElementById("st");
 const srvStatus = document.getElementById("srv-status");
@@ -183,7 +183,6 @@ document.getElementById("lang-select").onchange = (e) => {
   applyLanguage();
 };
 
-// v19: кнопка «Подхватить команду» теперь иконка, но клик по label тоже работает
 const grabBtn = document.getElementById("grab-last");
 const grabLabel = document.getElementById("grab-label");
 const grabStatus = document.getElementById("grab-status");
@@ -197,17 +196,15 @@ async function doGrab() {
     const r = await chrome.runtime.sendMessage({ type: "grabLast" })
       .catch((e) => ({ ok: false, reason: e.message }));
     if (r && r.ok) {
-      grabStatus.textContent = t("msg-grab-ok") + (r.body || "").slice(0, 40);
-      grabStatus.title = r.body || "";
+      grabStatus.textContent = t("msg-grab-ok") + (r.body || "");
       grabStatus.className = "ok";
     } else {
       grabStatus.textContent = t("msg-grab-err") + ((r && r.reason) || "not found");
-      grabStatus.removeAttribute("title");
       grabStatus.className = "err";
     }
   } finally {
     grabBtn.disabled = false;
-    setTimeout(() => { grabStatus.textContent = ""; }, 6000);
+    setTimeout(() => { grabStatus.textContent = ""; grabStatus.className = ""; }, 8000);
   }
 }
 

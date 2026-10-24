@@ -1,8 +1,8 @@
 """ConPTY-сессия: spawn shell, фоновое чтение, capture потока, готовность.
 
-Спавн БЕЗ аргументов (семантика argv pywinpty нестабильна), инициализация —
-инъекцией init-строки с ретраями. Готовность и вся логика — по потоку
-(OutputCapture); экран pyte — только для /api/screen и xterm.js.
+v0.4.9: Путь к shell передается в PtyProcess.spawn в виде списка [shell_path].
+Это позволяет winpty корректно обрабатывать пути с пробелами (например,
+C:\Program Files\PowerShell), не требуя ручного экранирования кавычками.
 """
 from __future__ import annotations
 
@@ -21,18 +21,21 @@ class TerminalSession:
     def __init__(self, shell_path: str, cwd: str | None = None,
                  cols: int = 110, rows: int = 30):
         self.cols, self.rows = cols, rows
+        
+        # v0.4.9: передаем список из одного элемента, чтобы winpty сам
+        # правильно заэкранировал пробелы через list2cmdline
         self.proc = PtyProcess.spawn(
-            shell_path,
+            [shell_path],
             cwd=os.path.expanduser(cwd) if cwd else None,
             dimensions=(rows, cols),
         )
         self.view = ScreenView(cols, rows)
         self.capture = OutputCapture()
-        self.raw = OutputCapture(strip=False)   # сырой VT-поток для xterm.js (SSE)        
+        self.raw = OutputCapture(strip=False)
         self.ready = threading.Event()
         self._alive = True
         self._lock = threading.Lock()
-        self._ready_scan_pos = 0            # ← ДОБАВЛЕНО
+        self._ready_scan_pos = 0
         self._thread = threading.Thread(target=self._reader, daemon=True, name="conpty-reader")
         self._thread.start()
 
@@ -67,7 +70,6 @@ class TerminalSession:
             self._alive = False
 
     def write(self, s: str) -> None:
-        # ConPTY: Enter — это CR. Нормализуем любые концы строк в \r\n.
         s = s.replace("\r\n", "\n").replace("\r", "\n")
         self.proc.write(s.replace("\n", "\r\n"))
 
@@ -85,7 +87,6 @@ class TerminalSession:
         return self.ready.is_set()
 
     def text(self) -> str:
-        """Экран (для глаз). Логике — capture.since(pos)."""
         return self.view.text()
 
     def tail_lines(self, n: int = 25) -> list[str]:
@@ -93,7 +94,6 @@ class TerminalSession:
         return [ln for ln in lines if ln.strip()][-n:]
 
     def quiet_seconds(self) -> float:
-        """Тишина по ВИДИМОМУ тексту потока (ANSI-мусор тишину не сбрасывает)."""
         return time.monotonic() - self.capture.last_visible_mono
 
     def is_alive(self) -> bool:
