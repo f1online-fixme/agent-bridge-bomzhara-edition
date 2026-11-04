@@ -1,6 +1,6 @@
 # agent-bridge — architecture
 
-doc_version: 2.3 (WinRM/RouterOS wrappers, $ in secrets, 5 adapters, jobs)
+doc_version: 2.4 (WinRM/RouterOS wrappers, $ in secrets, 5 adapters, jobs, auto-fit PTY)
 
 ## 1. Назначение и роли
 
@@ -42,6 +42,7 @@ doc_version: 2.3 (WinRM/RouterOS wrappers, $ in secrets, 5 adapters, jobs)
 │ /ext/* → то же + origin:chrome-extension:// + дедуп hash 			│
 │ /ext/events_since → EventBus (SW-поллинг) 						│
 │ /api/term → OutputCapture.raw ──(SSE)──► xterm.js 				│
+│ /api/term/resize ← cols/rows auto-fit → ConPTY.setwinsize+pyte 	│
 │ /api/state ←← единый слепок для панели (health/pending/...) 		│
 │ 																	│
 │ runtime.py (состояние и сервисы): 								│
@@ -133,7 +134,7 @@ Actions: `auto` (без подтверждения), `confirm` (кнопка), `
 8. `/ext/*`: токен + Origin `chrome-extension://`; из content — только GET;
 9. события EventBus: capacity 10000; при отставании клиента `events_len` в health помогает ресинхронизироваться;
 10. @-цели и @-команды в тексте LLM-сообщений **запрещены** вне код-блоков (трёхуровневая защита: content-гард + decorative-валидатор + контракт);
-11. `/api/boot` — same-origin only;
+11. `/api/boot` — same-origin (`Origin`, либо `Sec-Fetch-Site: same-origin`/`Referer` для GET без `Origin`) или расширение с точным `Origin`/`X-Bridge-Extension-Id`;
 12. автономные циклы (BYPASS full) — без `alert/confirm/prompt`;
 13. оператор — единственный арбитр остановки (STOP/пины);
 14. WinRM: `New-PSSession -Credential` (пароль не попадает в список процессов);
@@ -150,7 +151,7 @@ Actions: `auto` (без подтверждения), `confirm` (кнопка), `
 
 | Домен				| lastMsg										 | Код-блоки									 | Input						  | Авто-отправка				|
 |-------------------|------------------------------------------------|-----------------------------------------------|--------------------------------|-----------------------------|
-|`chat.z.ai`		|`.chat-assistant`								 |`.cm-content .cm-line` + `code:not(.codespan)` |`#chat-input`					  |keydown Enter				|
+|`chat.z.ai`		|`.chat-assistant`								 |`.cm-content .cm-line` + `code:not(.codespan)` |`#chat-input`					  |keydown Enter (Stop→Send)	|
 |`chatgpt.com`		|`[data-message-author-role="assistant"]`		 |`.cm-content` / `pre code`					 |`#prompt-textarea`			  |кнопка send / insertParagraph|
 |`chat.qwen.ai`	  	|`.qwen-chat-message-assistant`					 |`.monaco-editor .view-line` + NBSP-норм.		 |`textarea[class*=message-input]`|keydown Enter				|
 |`gemini.google.com`|`model-response, response-container`		 	 |`[data-test-id="code-content"]` / `code-block` |`.ql-editor`					  |keydown Enter				|
@@ -163,7 +164,13 @@ Actions: `auto` (без подтверждения), `confirm` (кнопка), `
 - хвосты-пояснения после `;` — отсекаются;
 - `@file`-блоки из чата не доставляются (канал: буфер → панель);
 - дедуп `recentCmds` (30с), **кроме** `jobs`-команд — их повтор нормален;
-- стабилизация `stableTicks×2` (не отправлять во время стрима);
+- для `jobs`-команд не применяется и гард `lastHash`: новое DOM-сообщение
+  с тем же `jobs wait cmd_...` — это новый запрос; от повторной отправки
+  того же сообщения каждые 700 мс защищает `sameMsg`;
+- generation-gate: пока в композере видна кнопка Stop (`div[aria-label="Stop"]`,
+  fallback `button.rounded-full span.size-3.rounded-xs`), команда не отправляется;
+- стабилизация `stableTicks×2` + 2.5 с тишины после смены Stop → Send
+  (не отправлять во время стрима и на паузах генерации);
 - push-фильтр: событие с `adapter` доставляется только своему адаптеру.
 
 **background.js:** прокси `sendMessage→fetch` (обход CORS), `getToken`,
@@ -235,6 +242,15 @@ LLM → блок → content (стабилизация, дедуп) → SW `POST
 печать в xterm → буфер 25 мс → `/api/type` → ConPTY.
 Интерактивные сессии — ручной режим, мост — только транспорт.
 
+**8.5.1 Auto-fit терминала:**
+`fitTerminal()` измеряет `.xterm-viewport` и размер ячейки, считает
+`cols/rows`, вызывает `term.resize()` и `POST /api/term/resize`.
+Сервер применяет размер к реальному PTY (`setwinsize`) и к pyte
+(`Screen.resize`). `/api/state` отдаёт фактический размер сессии, а не
+значение из `config/app.yaml`. Пересчёт — при старте, `ResizeObserver`
+и `window.resize` (debounce 120 мс); при расхождении с сервером панель
+считает локальный fit источником истины и повторно синхронизирует PTY.
+
 **8.6 Аварийный контур:**
 ⛔ STOP → `interrupt()` + `approvals.clear()` + `paused=true` +
 `bypass.off()` + `publish(killed)` → 429 на всё новое → ▶ resume.
@@ -272,6 +288,10 @@ LLM → блок → content (стабилизация, дедуп) → SW `POST
 **Z.ai:** CodeMirror, `.cm-content` / `.cm-line` (одна строка на блок,
 рендер непостоянен). Внутри `.chat-assistant` есть Thought Process.
 Стрелка `→` в формат-строке PowerShell — данные, не декор (фикс v17).
+Во время ответа в композере вместо `#send-message-button` показывается
+`div[aria-label="Stop"]` (внутри — `button ... span.size-3.rounded-xs`).
+Это единственный надёжный признак окончания стрима; без него паузы
+генерации >1.4 с давали обрезанную команду (регрессия v18.x, фикс v18.4).
 **ChatGPT:** стабильные `data-testid`; contenteditable игнорирует часть
 `execCommand`; синтетический keydown игнорируется (`isTrusted`), но
 send-клик и `insertParagraph` работают.

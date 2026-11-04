@@ -204,6 +204,12 @@ class TypeRequest(BaseModel):
     submit: bool = False
 
 
+class TermResizeRequest(BaseModel):
+    """Размер PTY, посчитанный auto-fit в панели (xterm.js)."""
+    rows: int = Field(ge=10, le=300)
+    cols: int = Field(ge=40, le=1000)
+
+
 class ApproveRequest(BaseModel):
     id: str
     typed: str | None = None

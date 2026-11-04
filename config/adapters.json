@@ -3,8 +3,12 @@
     "name": "zai",
     "last_msg": [".chat-assistant", ".chat-message", "div[class*=\"assistant\"]", ".markdown"],
     "blocks": [
-      { "selector": "code:not(.codespan)", "type": "text" },
-      { "selector": ".cm-content", "type": "lines", "inner": ".cm-line" }
+      { "selector": ".cm-content", "type": "lines", "inner": ".cm-line" },
+      { "selector": "code:not(.codespan)", "type": "text" }
+    ],
+    "generating": [
+      "div[aria-label=\"Stop\"]",
+      "button.rounded-full span.size-3.rounded-xs"
     ],
     "input": ["#chat-input", "textarea"],
     "send": ["enter"]

@@ -1,10 +1,10 @@
 const BRIDGE = "http://127.0.0.1:8765";
 
-async function ensureToken() {
-  const { bridge_token } = await chrome.storage.local.get("bridge_token");
-  if (bridge_token) return bridge_token;
+async function bootToken() {
   try {
-    const r = await fetch(BRIDGE + "/api/boot");
+    const r = await fetch(BRIDGE + "/api/boot", {
+      headers: { "X-Bridge-Extension-Id": chrome.runtime.id },
+    });
     const d = await r.json().catch(() => ({}));
     if (d.token) {
       await chrome.storage.local.set({ bridge_token: d.token });
@@ -13,23 +13,48 @@ async function ensureToken() {
   } catch {}
   return "";
 }
+
+async function refreshToken() {
+  try { await chrome.storage.local.remove("bridge_token"); } catch {}
+  return bootToken();
+}
+
+async function ensureToken() {
+  const { bridge_token } = await chrome.storage.local.get("bridge_token");
+  if (bridge_token) return bridge_token;
+  return bootToken();
+}
 ensureToken();
+
+// Запрос с токеном: при 403 (токен устарел) забираем новый из /api/boot
+// и повторяем один раз. Так расширение восстанавливается само.
+async function authFetch(path, init = {}) {
+  let token = await ensureToken();
+  const request = (tk) => fetch(BRIDGE + path, {
+    ...init,
+    headers: { ...(init.headers || {}), "X-Bridge-Token": tk },
+  });
+  let r = await request(token);
+  if (r.status === 403) {
+    token = await refreshToken();
+    if (token) r = await request(token);
+  }
+  return r;
+}
 
 let swLastEventId = 0;
 const tabCursors = {};
 
 async function swPollOnce() {
   try {
-    const token = await ensureToken();
-    if (!token) return;
     const tabs = await chrome.tabs.query({ url: [
       "https://chat.z.ai/*", "https://chatgpt.com/*", "https://chat.qwen.ai/*",
       "https://gemini.google.com/*", "https://chat.deepseek.com/*"
     ]});
     if (!tabs.length) return;
     const minCursor = Math.min(...tabs.map(t => tabCursors[t.id] ?? swLastEventId), swLastEventId);
-    const r = await fetch(BRIDGE + "/ext/events_since/" + minCursor, { headers: { "X-Bridge-Token": token } });
-    if (r.status === 403) { await chrome.storage.local.remove("bridge_token"); return; }
+    const r = await authFetch("/ext/events_since/" + minCursor);
+    if (!r.ok) return;
     const d = await r.json().catch(() => null);
     if (d && d.events && d.events.length) {
       swLastEventId = d.events[d.events.length - 1].id;
@@ -81,7 +106,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "getToken") {
-    chrome.storage.local.get("bridge_token").then(({ bridge_token }) => sendResponse({ token: bridge_token || "" }));
+    ensureToken().then((token) => sendResponse({ token: token || "" }));
     return true;
   }
   
@@ -89,11 +114,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "getAdapters") {
     (async () => {
       try {
-        let bridge_token = await chrome.storage.local.get("bridge_token").then(x => x.bridge_token);
-        if (!bridge_token) bridge_token = await ensureToken();
-        if (!bridge_token) { sendResponse({ ok: false, error: "no token" }); return; }
-        
-        const r = await fetch(BRIDGE + "/ext/adapters", { headers: { "X-Bridge-Token": bridge_token } });
+        const r = await authFetch("/ext/adapters");
         if (r.ok) {
             const data = await r.json();
             sendResponse({ ok: true, adapters: data });
@@ -110,8 +131,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "getBypassState") {
     (async () => {
       try {
-        const { bridge_token } = await chrome.storage.local.get("bridge_token");
-        const r = await fetch(BRIDGE + "/api/state", { headers: { "X-Bridge-Token": bridge_token } });
+        const r = await authFetch("/api/state");
         const d = await r.json().catch(() => ({}));
         sendResponse(d.bypass || { active: false, level: "off" });
       } catch (e) { sendResponse({ active: false, level: "off", error: e.message }); }
@@ -122,17 +142,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "extCommand" || msg.type === "extFile") {
     (async () => {
       try {
-        let bridge_token = await chrome.storage.local.get("bridge_token").then(x => x.bridge_token);
-        if (!bridge_token) bridge_token = await ensureToken();
-        if (!bridge_token) { sendResponse({ ok: false, reply_text: "[bridge] токен не задан" }); return; }
         const endpoint = msg.type === "extFile" ? "/ext/file" : (msg.exec ? "/ext/exec" : "/ext/command");
         const { target_device } = await chrome.storage.local.get("target_device");
         let raw = msg.payload.raw || "";
         if (!/^@[a-z0-9_]+\s/i.test(raw) && target_device) raw = "@" + target_device + " " + raw;
         const payload = { ...msg.payload, raw };
-        const r = await fetch(BRIDGE + endpoint, {
+        const r = await authFetch(endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-Bridge-Token": bridge_token },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
         const data = await r.json().catch(() => ({}));
@@ -145,10 +162,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "heartbeat") {
     (async () => {
       try {
-        const { bridge_token } = await chrome.storage.local.get("bridge_token");
-        await fetch(BRIDGE + "/ext/heartbeat", {
+        await authFetch("/ext/heartbeat", {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-Bridge-Token": bridge_token },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(msg.payload),
         });
       } catch {}

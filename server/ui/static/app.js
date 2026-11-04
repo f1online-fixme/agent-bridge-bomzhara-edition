@@ -1,6 +1,6 @@
-/* agent-bridge panel — v32
-   v32: добавлен китайский язык (zh). */
-console.log("[bridge] app.js v32");
+/* agent-bridge panel — v40
+   v40: auto-fit xterm.js + реального PTY под размер окна; шире правая колонка. */
+console.log("[bridge] app.js v40");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -312,12 +312,59 @@ async function saveToken() {
   hideToken();
   startStream();
   pollState();
+  fitTerminal(true, true);
 }
 
 $("#token-save").onclick = saveToken;
 $("#token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") saveToken(); });
 
 // ---------- терминал ----------
+let fitTimer = null, fitForce = false, pageGone = false;
+
+// Auto-fit: считаем cols/rows по фактическому размеру #terminal и
+// отправляем их на сервер, чтобы setwinsize() перестроил реальный PTY.
+// Иначе xterm выглядит подогнанным, а PowerShell продолжает переносить
+// строки по старой ширине (и /api/state возвращает старый размер).
+function fitTerminal(syncServer = true, forceSync = false) {
+  if (pageGone || document.visibilityState === "hidden") return;
+  if (!term || !term.element || typeof term.resize !== "function") return;
+  const box = $("#terminal");
+  const screen = box && box.querySelector(".xterm-screen");
+  const viewport = box && box.querySelector(".xterm-viewport");
+  if (!box || !screen || !viewport) return;
+
+  const curCols = term.cols, curRows = term.rows;
+  if (!curCols || !curRows) return;
+
+  const rect = screen.getBoundingClientRect();
+  const cellW = rect.width / curCols;
+  const cellH = rect.height / curRows;
+  const availW = viewport.clientWidth;   // уже без вертикального скроллбара
+  const availH = viewport.clientHeight;
+  if (!(cellW > 0) || !(cellH > 0) || availW < 40 || availH < 30) return;
+
+  const cols = Math.max(40, Math.min(1000, Math.floor(availW / cellW)));
+  const rows = Math.max(10, Math.min(300, Math.floor(availH / cellH)));
+  const changed = (cols !== curCols || rows !== curRows);
+  if (changed) {
+    term.resize(cols, rows);
+    console.log(`[bridge] term fit ${cols}x${rows} (was ${curCols}x${curRows})`);
+  }
+  if (syncServer && token && (changed || forceSync)) {
+    api("POST", "/api/term/resize", { cols, rows }).catch(() => {});
+  }
+}
+
+function scheduleFit(forceSync = false) {
+  fitForce = fitForce || forceSync;
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(() => {
+    const force = fitForce;
+    fitForce = false;
+    fitTerminal(true, force);
+  }, 120);
+}
+
 function initTerm() {
   if (typeof Terminal === "undefined") {
     const pre = document.createElement("pre");
@@ -338,6 +385,22 @@ function initTerm() {
     clearTimeout(t);
     t = setTimeout(async () => { const c = buf; buf = ""; await api("POST", "/api/type", { text: c, submit: false }); }, 25);
   });
+
+  // Первый fit — после того как xterm отрисовал .xterm-screen,
+  // дальше следим за изменением размера контейнера/окна.
+  requestAnimationFrame(() => fitTerminal(true, true));
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => scheduleFit(false)).observe($("#terminal"));
+  }
+  window.addEventListener("resize", () => scheduleFit(false));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") scheduleFit(true);
+  });
+  window.addEventListener("pagehide", () => { pageGone = true; });
+  window.addEventListener("pageshow", () => { pageGone = false; scheduleFit(true); });
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => scheduleFit(true)).catch(() => {});
+  }
 }
 
 let lastTermId = null;
@@ -426,8 +489,11 @@ async function pollState() {
       term.writeln(t("msg-server-restart"));
     }
   }
+  // Сервер мог перезапуститься и вернуть дефолтный размер. Локальный
+  // auto-fit — источник истины: пересчитываем и при необходимости
+  // отправляем фактический размер обратно (forceSync).
   if (d.term && term && term.resize && (term.cols !== d.term.cols || term.rows !== d.term.rows)) {
-    term.resize(d.term.cols, d.term.rows);
+    scheduleFit(true);
   }
   badge($("#b-shell"), d.health.shell_alive ? t("b-shell-ok") : t("b-shell-err"), d.health.shell_alive ? "ok" : "err");
   badge($("#b-ready"), d.health.ready ? t("b-ready-ok") : t("b-ready-warn"), d.health.ready ? "ok" : "warn");
@@ -849,6 +915,7 @@ $("#lang-select").onchange = (e) => {
 };
 
 async function bootstrap() {
+  let gotToken = false;
   if (!token) {
     try {
       const r = await fetch("/api/boot");
@@ -858,6 +925,7 @@ async function bootstrap() {
         try { localStorage.setItem("bridge_token", token); } catch {}
         console.log("[bridge] token auto-caught");
         setTokenBadge("ok");
+        gotToken = true;
       } else {
         showToken();
         return;
@@ -873,6 +941,9 @@ async function bootstrap() {
   startStream();
   pollState();
   renderHistory();
+  // forceSync — только когда токен появился впервые: до этого POST
+  // размера был невозможен. Периодический bootstrap не должен спамить.
+  fitTerminal(true, gotToken);
 }
 
 bootstrap();

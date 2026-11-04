@@ -34,7 +34,7 @@ from server.runtime import (
     AllQueue, ApproveRequest, BypassRequest, BypassState, EditRequest,
     EventBus, ExecRequest, ExtCommandRequest, ExtExecRequest, ExtFileRequest,
     FileRequest, FileValidationError, HeartbeatRequest, History, RejectRequest,
-    StatsResetRequest, TypeRequest, _create_file_approval, _format_chat_reply,
+    StatsResetRequest, TermResizeRequest, TypeRequest, _create_file_approval, _format_chat_reply,
     _plan_or_422, _raw_of, _short_cmd, bypass_allows, ctx, execute, ext_dedup,
     format_pending_reply, handle_jobs, is_jobs_command, rec_view,
 )
@@ -232,8 +232,7 @@ def api_state(_: None = Depends(require_token)):
         "paused": ctx.paused,
         "bypass": {"active": bp.active, "level": bp.level,
                    "prod_ok": bp.prod_ok, "counter": bp.counter},
-        "term": {"cols": ctx.cfg["terminal"]["cols"],
-                 "rows": ctx.cfg["terminal"]["rows"],
+        "term": {"cols": s.cols, "rows": s.rows,
                  "stream_len": len(ctx.session.raw)},
         "stats": ctx.stats.view(),
         "pending": ctx.approvals.view(),
@@ -486,6 +485,12 @@ def api_type(req: TypeRequest, _: None = Depends(require_token)):
         except RuntimeError as e: raise HTTPException(503, str(e))
     return {"ok": True}
 
+@app.post("/api/term/resize")
+def api_term_resize(req: TermResizeRequest, _: None = Depends(require_token)):
+    """Auto-fit панели: размер xterm.js → setwinsize реального ConPTY."""
+    ctx.session.resize(req.rows, req.cols)
+    return {"cols": ctx.session.cols, "rows": ctx.session.rows}
+
 @app.post("/api/interrupt")
 def api_interrupt(_: None = Depends(require_token)):
     return {"interrupted": ctx.runner.interrupt()}
@@ -626,12 +631,39 @@ def ext_file(req: ExtFileRequest, request: Request, _: None = Depends(require_to
 def api_boot(request: Request):
     host = request.headers.get("host", "")
     origin = request.headers.get("origin", "")
-    if not origin: raise HTTPException(403, "boot: origin required")
-    ext_id = ctx.cfg["auth"].get("extension_id")
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    same_origin = origin == f"{proto}://{host}"
-    from_extension = bool(ext_id) and origin == f"chrome-extension://{ext_id}"
-    if not (same_origin or from_extension): raise HTTPException(403, "boot: origin not allowed")
+    self_origin = f"{proto}://{host}"
+    referer = request.headers.get("referer", "")
+    fetch_site = request.headers.get("sec-fetch-site", "")
+
+    same_origin = origin == self_origin
+
+    # Панель делает same-origin fetch("/api/boot"). Chromium для такого GET
+    # не отправляет Origin, но добавляет Sec-Fetch-Site: same-origin
+    # (Referer оставляем для браузеров без Sec-Fetch-*).
+    if not origin:
+        same_origin = (
+            fetch_site == "same-origin"
+            or referer == self_origin
+            or referer.startswith(self_origin + "/")
+        )
+
+    ext_id = ctx.cfg["auth"].get("extension_id")
+    # Service worker расширения на Chrome может не отправлять Origin/Referer
+    # (Sec-Fetch-Site: none), поэтому расширение явно присылает свой ID.
+    # Веб-страница такой заголовок добавить не может: на кросс-доменный
+    # запрос уйдёт preflight, который CORS-middleware отклонит.
+    ext_header = request.headers.get("x-bridge-extension-id", "")
+    from_extension = bool(ext_id) and (
+        origin == f"chrome-extension://{ext_id}" or ext_header == ext_id
+    )
+    if not (same_origin or from_extension):
+        print(
+            f"[boot] 403 origin={origin!r} referer={referer!r} "
+            f"sec-fetch-site={fetch_site!r} ext-id={ext_header!r} host={host!r}",
+            flush=True,
+        )
+        raise HTTPException(403, "boot: origin not allowed")
     return {"token": ctx.cfg["auth"]["token"]}
 
 app.mount("/", StaticFiles(directory=ROOT / "server" / "ui" / "static", html=True), name="static")

@@ -1,13 +1,19 @@
-/* v18.2: добавлена диагностика в extractCommands (лог причин отбрасывания блоков). */
-console.log("[bridge-ext] content v18.2", location.hostname);
+/* v18.4: Z.ai — снова ждём окончания генерации по кнопке Stop в
+   композере и требуем стабильности блока 2.5 с. Команда больше не
+   уходит обрезанной в середине стрима. */
+console.log("[bridge-ext] content v18.4", location.hostname);
 
 const DEFAULT_ADAPTERS = {
   "chat.z.ai": {
     name: "zai",
     last_msg: [".chat-assistant", ".chat-message", "div[class*=\"assistant\"]", ".markdown"],
     blocks: [
-      { selector: "code:not(.codespan)", type: "text" },
-      { selector: ".cm-content", type: "lines", inner: ".cm-line" }
+      { selector: ".cm-content", type: "lines", inner: ".cm-line" },
+      { selector: "code:not(.codespan)", type: "text" }
+    ],
+    generating: [
+      "div[aria-label=\"Stop\"]",
+      "button.rounded-full span.size-3.rounded-xs"
     ],
     input: ["#chat-input", "textarea"],
     send: ["enter"]
@@ -56,7 +62,7 @@ const DEFAULT_ADAPTERS = {
 };
 
 const HOST = location.hostname.replace(/^www\./, "");
-let ADAPTER = DEFAULT_ADAPTERS[HOST];
+let ADAPTER = buildAdapter(DEFAULT_ADAPTERS[HOST]);
 
 const ADAPTER_KEY = {
   "chat.z.ai": "ad_zai", "chatgpt.com": "ad_gpt",
@@ -101,6 +107,15 @@ function buildAdapter(cfg) {
         if (out.length) return out;
       }
       return out;
+    },
+    generating: () => {
+      const sels = Array.isArray(cfg.generating)
+        ? cfg.generating
+        : (cfg.generating ? [cfg.generating] : []);
+      for (const sel of sels) {
+        try { if (document.querySelector(sel)) return true; } catch {}
+      }
+      return false;
     },
     input: () => {
       for (const sel of cfg.input) {
@@ -281,8 +296,9 @@ else {
 
     function isJobsCommand(body) { return /^@?[a-z0-9_]*\s*jobs\s+(status|wait|type|kill)\s+cmd_[a-f0-9]{10}/i.test(body || ""); }
 
-    let lastHash = "", prevText = "", stableTicks = 0, busy = false;
+    let lastHash = "", prevText = "", stableTicks = 0, stableSince = 0, busy = false;
     const STABLE_TICKS = 2;
+    const STABLE_MS = 2500;
     const COOLDOWN_MS = 30000;
     const recentCmds = new Map();
     let lastCmdEl = null, lastCmdBody = "";
@@ -320,26 +336,51 @@ else {
 
     setInterval(() => {
       if (busy || !ADAPTER || window.__BRIDGE_DISABLED__) return;
+
+      // Сайт сам сообщает, что ещё печатает (Z.ai: кнопка Stop вместо Send).
+      // Пока идёт генерация, текст нельзя считать стабильным: в стриме
+      // бывают паузы длиннее STABLE_TICKS, из-за которых уходила обрезанная
+      // команда. Ждём смены Stop → Send и только потом считаем тишину.
+      if (ADAPTER.generating && ADAPTER.generating()) {
+        stableTicks = 0; prevText = ""; stableSince = 0;
+        return;
+      }
+
       const msg = ADAPTER.lastMsg();
       if (!msg) return;
       
       const blocks = extractCommands(msg);
-      if (!blocks.length) { stableTicks = 0; prevText = ""; return; }
+      if (!blocks.length) { stableTicks = 0; prevText = ""; stableSince = 0; return; }
       
       const body = blocks[blocks.length - 1].body;
-      stableTicks = (body === prevText) ? stableTicks + 1 : 0;
+      if (body === prevText) {
+        stableTicks++;
+      } else {
+        stableTicks = 0;
+        stableSince = Date.now();
+      }
       prevText = body;
-      if (stableTicks < STABLE_TICKS) return;
+      if (stableTicks < STABLE_TICKS || Date.now() - stableSince < STABLE_MS) return;
       
       const h = hash(body);
-      if (h === lastHash) return;
-      lastHash = h;
-
       const jobs = isJobsCommand(body);
-      const prevTs = recentCmds.get(body);
       const sameMsg = (msg === lastCmdEl && body === lastCmdBody);
-      if (!jobs && (sameMsg || (prevTs && Date.now() - prevTs < COOLDOWN_MS))) return;
-      
+
+      // v18.3: jobs-команды повторяются с тем же текстом (например,
+      // "jobs wait cmd_xxx" несколько раз подряд). Гард lastHash здесь
+      // нельзя применять: новое DOM-сообщение с тем же телом — это новый
+      // запрос к серверу. От повторной отправки того же сообщения каждые
+      // 700 мс защищает sameMsg.
+      if (jobs) {
+        if (sameMsg) return;
+        console.log("[bridge-ext] jobs: новое сообщение — отправляю повторно");
+      } else {
+        if (h === lastHash) return;
+        const prevTs = recentCmds.get(body);
+        if (sameMsg || (prevTs && Date.now() - prevTs < COOLDOWN_MS)) return;
+      }
+
+      lastHash = h;
       lastCmdEl = msg; lastCmdBody = body;
       dispatchCmd(body, h);
     }, 700);
@@ -388,6 +429,10 @@ else {
       if (msg.type === "grabLast") {
         if (window.__BRIDGE_DISABLED__) { sendResponse({ ok: false, reason: "адаптер выключен" }); return true; }
         if (busy) { sendResponse({ ok: false, reason: "терминал занят" }); return true; }
+        if (ADAPTER.generating && ADAPTER.generating()) {
+          sendResponse({ ok: false, reason: "модель ещё генерирует ответ — дождитесь кнопки Send" });
+          return true;
+        }
         
         const msgs = ADAPTER.allMsgs ? ADAPTER.allMsgs() : [];
         for (let i = msgs.length - 1; i >= 0; i--) {

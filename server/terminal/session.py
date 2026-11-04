@@ -1,4 +1,4 @@
-"""ConPTY-сессия: spawn shell, фоновое чтение, capture потока, готовность.
+r"""ConPTY-сессия: spawn shell, фоновое чтение, capture потока, готовность.
 
 v0.4.9: Путь к shell передается в PtyProcess.spawn в виде списка [shell_path].
 Это позволяет winpty корректно обрабатывать пути с пробелами (например,
@@ -72,6 +72,31 @@ class TerminalSession:
     def write(self, s: str) -> None:
         s = s.replace("\r\n", "\n").replace("\r", "\n")
         self.proc.write(s.replace("\n", "\r\n"))
+
+    def resize(self, rows: int, cols: int, *, min_rows: int = 10,
+               max_rows: int = 300, min_cols: int = 40,
+               max_cols: int = 1000) -> None:
+        """Синхронизировать PTY и VT-экран с размером веб-панели.
+
+        xterm.js на клиенте считает cols/rows по фактическому размеру
+        #terminal и присылает их сюда. Без setwinsize PowerShell продолжал
+        бы переносить строки по старой ширине, и auto-fit был бы только
+        визуальным.
+        """
+        rows = max(min_rows, min(int(rows), max_rows))
+        cols = max(min_cols, min(int(cols), max_cols))
+        if (rows, cols) == (self.rows, self.cols):
+            return
+        with self._lock:
+            if (rows, cols) == (self.rows, self.cols):
+                return
+            try:
+                self.proc.setwinsize(rows, cols)
+            except Exception as e:
+                print(f"[bridge] setwinsize({rows}, {cols}) failed: {e!r}")
+                return
+            self.view.resize(cols, rows)
+            self.rows, self.cols = rows, cols
 
     def wait_ready(self, init_line: str, timeout: float,
                    resend_every: float = 1.5) -> bool:

@@ -5,7 +5,7 @@ server:
 auth:
   header: X-Bridge-Token
   token: null                # не задано — сгенерируется и сохранится в config/token.secret
-  extension_id: hbbmmgjihcejghmceagkdbdmfnaaaoie
+  extension_id: acdmidelodaanidigmmonfljekcjibmc
 
 terminal:
   shell: auto               # auto в†’ pwsh, fallback powershell

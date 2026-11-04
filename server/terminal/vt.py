@@ -93,6 +93,13 @@ class ScreenView:
                 data = self._dec.decode(data)
             self.stream.feed(data)
 
+    def resize(self, cols: int, rows: int) -> None:
+        """Подогнать VT-экран под размер PTY (панель auto-fit)."""
+        with self._lock:
+            if self.screen.columns == cols and self.screen.lines == rows:
+                return
+            self.screen.resize(lines=rows, columns=cols)
+
     def text(self) -> str:
         with self._lock:
             return "\n".join(self.screen.display)

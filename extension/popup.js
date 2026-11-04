@@ -1,5 +1,5 @@
-// v20: grab-status многострочный, убрана обрезка slice(0, 40).
-console.log("[popup] v20");
+// v21: авто-токен из /api/boot и восстановление после 403.
+console.log("[popup] v21");
 
 const st = document.getElementById("st");
 const srvStatus = document.getElementById("srv-status");
@@ -83,25 +83,59 @@ function applyLanguage() {
   checkServer();
 }
 
+const BRIDGE = "http://127.0.0.1:8765";
+
+async function bootToken() {
+  try {
+    const r = await fetch(BRIDGE + "/api/boot", {
+      headers: { "X-Bridge-Extension-Id": chrome.runtime.id },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!r.ok) return "";
+    const d = await r.json().catch(() => ({}));
+    if (!d.token) return "";
+    await chrome.storage.local.set({ bridge_token: d.token });
+    const input = document.getElementById("t");
+    if (input) input.value = d.token;
+    return d.token;
+  } catch {}
+  return "";
+}
+
 async function readToken() {
   try {
-    if (chrome.storage && chrome.storage.local)
-      return (await chrome.storage.local.get("bridge_token")).bridge_token || "";
+    if (chrome.storage && chrome.storage.local) {
+      const token = (await chrome.storage.local.get("bridge_token")).bridge_token || "";
+      if (token) return token;
+    }
   } catch {}
-  return "dev-token-1";
+  return bootToken();
+}
+
+async function health(token) {
+  return fetch(BRIDGE + "/api/health", {
+    headers: { "X-Bridge-Token": token },
+    signal: AbortSignal.timeout(3000),
+  });
 }
 
 async function checkServer() {
-  const token = await readToken();
   const srvStatus = document.getElementById("srv-status");
   srvStatus.textContent = t("msg-checking");
   srvStatus.style.color = "#999";
 
   try {
-    const r = await fetch("http://127.0.0.1:8765/api/health", {
-      headers: { "X-Bridge-Token": token },
-      signal: AbortSignal.timeout(3000),
-    });
+    let token = await readToken();
+    let r = await health(token);
+
+    // Токен устарел (например, сервер пересоздал token.secret):
+    // сбрасываем сохранённый и забираем актуальный из /api/boot.
+    if (r.status === 403) {
+      try { await chrome.storage.local.remove("bridge_token"); } catch {}
+      token = await bootToken();
+      if (token) r = await health(token);
+    }
+
     if (!r.ok) { 
       srvStatus.textContent = t("msg-err-http").replace("{s}", r.status); 
       srvStatus.style.color = "#c33"; 
@@ -127,7 +161,7 @@ async function loadAll() {
     "ad_zai", "ad_gpt", "ad_qwen", "ad_gemini", "ad_deepseek"
   ]);
   
-  document.getElementById("t").value = s.bridge_token || "";
+  document.getElementById("t").value = s.bridge_token || await bootToken();
   document.getElementById("device").value = s.target_device || "";
   document.getElementById("ad-zai").checked = s.ad_zai !== false;
   document.getElementById("ad-gpt").checked = s.ad_gpt !== false;
@@ -152,8 +186,10 @@ async function broadcastSettingsApplied() {
 }
 
 document.getElementById("s").onclick = async () => {
-  const v = document.getElementById("t").value.trim();
+  let v = document.getElementById("t").value.trim();
+  if (!v) v = await bootToken();
   if (!v) { st.textContent = t("msg-token-req"); return; }
+  document.getElementById("t").value = v;
   const device = document.getElementById("device").value.trim();
   
   await chrome.storage.local.set({
