@@ -46,7 +46,9 @@ main {
 }
 .card { background: var(--card); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; flex: none; }
 .card.hist-flex { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#history { flex: 1; min-height: 0; overflow-y: auto; max-height: none; border: 1px solid #26262b; border-radius: 6px; padding: 4px 6px; margin-top: 10px; }
+#history { flex: 1; min-height: 0; overflow: auto; max-height: none; border: 1px solid #26262b; border-radius: 6px; padding: 4px 6px; margin-top: 10px; }
+/* Длинные команды не обрезаем: одна горизонтальная прокрутка на весь список. */
+#history .hist-inner { width: max-content; min-width: 100%; }
 #approvals { max-height: 40vh; overflow-y: auto; padding-right: 4px; }
 .card:first-child textarea#command-input { max-height: 200px; }
 .card.hist-flex h3, .card.hist-flex input#hist-q { flex: none; }
@@ -140,7 +142,7 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .issues, .msg { color:var(--warn); font-size:12px; margin-top:4px; word-break:break-all; }
 .issues { color:var(--err); }
 .empty { color:#666; font-style:italic; }
-.recent { border-bottom:1px solid #26262b; padding:4px 0; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.recent { border-bottom:1px solid #26262b; padding:4px 0; font-size:12px; white-space:nowrap; }
 .recent .st.DONE { color:var(--ok); }
 .recent .st.TIMEOUT, .recent .st.INTERRUPTED { color:var(--warn); }
 .recent code { color:#aaa; }
@@ -150,6 +152,7 @@ input, textarea { background:#101014; color:var(--fg); border:1px solid #333; bo
 .recent code.tier-destructive{ color:#e87878; }
 .recent .do-replay { height:auto; padding:0 6px; margin-right:6px; background:#2a2a30; color:var(--fg); border-radius:4px; cursor:pointer; }
 .recent .do-replay:hover { background:var(--accent); color:#fff; }
+.recent .hist-meta { color:#777; font-size:11px; margin-right:4px; white-space:nowrap; }
 /* ---------- оверлеи/модалки ---------- */
 .overlay { position:fixed; inset:0; background:rgba(0,0,0,.7); display:flex; align-items:center; justify-content:center; }
 .modal { background:var(--card); padding:20px; border-radius:10px; width:320px; }

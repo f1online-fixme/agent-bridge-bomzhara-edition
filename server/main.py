@@ -168,6 +168,7 @@ async def lifespan(app: FastAPI):
     ctx.adapters = {}
     ctx.bypass = BypassState()
     ctx.history = History(Path(cfg["paths"]["log_dir"]), capacity=500)
+    ctx.runner.on_finish = ctx.history.finish_exec
     ctx.all_queue = AllQueue()
 
     cfg["auth"]["token"] = resolve_token(cfg)

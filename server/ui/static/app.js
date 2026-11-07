@@ -1,6 +1,9 @@
-/* agent-bridge panel — v40
-   v40: auto-fit xterm.js + реального PTY под размер окна; шире правая колонка. */
-console.log("[bridge] app.js v40");
+/* agent-bridge panel — v44
+   v44: горизонтальная прокрутка истории — длинные команды не обрезаются.
+   v43: в истории видны время запуска и длительность команды.
+   v42: устойчивый SSE-поток терминала — переподключение после обрыва,
+   заморозки фоновой вкладки и зависшего reader. */
+console.log("[bridge] app.js v44");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -310,7 +313,7 @@ async function saveToken() {
   try { localStorage.setItem("bridge_token", token); } catch {}
   console.log("[bridge] token accepted, closing modal");
   hideToken();
-  startStream();
+  restartStream();
   pollState();
   fitTerminal(true, true);
 }
@@ -394,16 +397,35 @@ function initTerm() {
   }
   window.addEventListener("resize", () => scheduleFit(false));
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") scheduleFit(true);
+    if (document.visibilityState === "visible") {
+      scheduleFit(true);
+      restartStream();
+    }
   });
   window.addEventListener("pagehide", () => { pageGone = true; });
-  window.addEventListener("pageshow", () => { pageGone = false; scheduleFit(true); });
+  window.addEventListener("pageshow", () => {
+    pageGone = false;
+    scheduleFit(true);
+    restartStream();
+  });
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => scheduleFit(true)).catch(() => {});
   }
 }
 
 let lastTermId = null;
+let streamAbort = null;
+let streamRetryTimer = null;
+let streamGen = 0;
+let streamLastActivity = 0;
+
+function scheduleStreamReconnect(delay = 1000) {
+  if (streamRetryTimer) return;
+  streamRetryTimer = setTimeout(() => {
+    streamRetryTimer = null;
+    if (streaming) streamTerm();
+  }, delay);
+}
 
 function startStream() {
   if (streaming) return;
@@ -411,38 +433,104 @@ function startStream() {
   streamTerm();
 }
 
+// Принудительный перезапуск SSE-потока. Нужен после заморозки вкладки,
+// обрыва сети или если старый reader завис: /api/term живёт 25 секунд,
+// поэтому штатное переподключение идёт через done, а не через ошибку.
+function restartStream() {
+  if (!token) return;
+  if (streamRetryTimer) {
+    clearTimeout(streamRetryTimer);
+    streamRetryTimer = null;
+  }
+  if (streamAbort) {
+    try { streamAbort.abort(); } catch {}
+    streamAbort = null;
+  }
+  streaming = true;
+  streamTerm();
+}
+
 async function streamTerm() {
+  if (!token) { streaming = false; return; }
+  const gen = ++streamGen;
+  const ctrl = new AbortController();
+  streamAbort = ctrl;
+  streamLastActivity = Date.now();
+
   const q = (lastTermId === null || lastTermId === -1) ? "?since=-1" : `?since=${lastTermId}`;
   let resp;
-  try { resp = await fetch("/api/term" + q, { headers: { "X-Bridge-Token": token } }); }
-  catch { setTimeout(streamTerm, 1500); return; }
-  if (resp.status === 403) { streaming = false; return; }
-  if (!resp.ok || !resp.body) { setTimeout(streamTerm, 1500); return; }
-  const reader = resp.body.getReader();
+  try {
+    resp = await fetch("/api/term" + q, {
+      headers: { "X-Bridge-Token": token },
+      signal: ctrl.signal,
+    });
+  } catch {
+    if (gen === streamGen) {
+      streamAbort = null;
+      scheduleStreamReconnect(1500);
+    }
+    return;
+  }
+
+  if (gen !== streamGen) return;
+  if (resp.status === 403) { streaming = false; streamAbort = null; return; }
+  if (!resp.ok || !resp.body) {
+    streamAbort = null;
+    scheduleStreamReconnect(1500);
+    return;
+  }
+
+  let reader;
+  try {
+    reader = resp.body.getReader();
+  } catch {
+    streamAbort = null;
+    scheduleStreamReconnect(1500);
+    return;
+  }
   const dec = new TextDecoder();
   let acc = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    acc += dec.decode(value, { stream: true });
-    let i;
-    while ((i = acc.indexOf("\n\n")) >= 0) {
-      const frame = acc.slice(0, i); acc = acc.slice(i + 2);
-      let id = null, data = null;
-      for (const line of frame.split("\n")) {
-        if (line.startsWith("id: ")) id = line.slice(4);
-        else if (line.startsWith("data: ")) data = line.slice(6);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      streamLastActivity = Date.now();
+      acc += dec.decode(value, { stream: true });
+      let i;
+      while ((i = acc.indexOf("\n\n")) >= 0) {
+        const frame = acc.slice(0, i); acc = acc.slice(i + 2);
+        let id = null, data = null;
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("id: ")) id = line.slice(4);
+          else if (line.startsWith("data: ")) data = line.slice(6);
+        }
+        if (id !== null) {
+          const parsed = parseInt(id, 10);
+          if (Number.isNaN(parsed)) { lastTermId = null; break; }
+          lastTermId = parsed;
+        }
+        if (data) { try { const ev = JSON.parse(data); if (ev.d) term.write(ev.d); } catch {} }
       }
-      if (id !== null) {
-        const parsed = parseInt(id, 10);
-        if (Number.isNaN(parsed)) { lastTermId = null; break; }
-        lastTermId = parsed;
-      }
-      if (data) { try { const ev = JSON.parse(data); if (ev.d) term.write(ev.d); } catch {} }
+    }
+  } catch {
+    // AbortError при restartStream или обрыв сети. Переподключение — в finally.
+  } finally {
+    if (gen === streamGen) {
+      streamAbort = null;
+      scheduleStreamReconnect(500);
     }
   }
-  setTimeout(streamTerm, 500);
 }
+
+// Watchdog: сервер шлёт ": ping" каждые 15 секунд, поэтому 45 секунд
+// тишины означают, что поток мёртв (частый случай после фоновой вкладки).
+setInterval(() => {
+  if (!token || document.visibilityState !== "visible") return;
+  if (Date.now() - streamLastActivity > 45000) {
+    console.warn("[bridge] terminal stream stale — reconnect");
+    restartStream();
+  }
+}, 5000);
 
 // ---------- состояние ----------
 function badge(el, text, cls) { el.textContent = text; el.className = "badge " + cls; }
@@ -488,6 +576,7 @@ async function pollState() {
       term.reset();
       term.writeln(t("msg-server-restart"));
     }
+    restartStream();
   }
   // Сервер мог перезапуститься и вернуть дефолтный размер. Локальный
   // auto-fit — источник истины: пересчитываем и при необходимости
@@ -655,6 +744,28 @@ function renderPending(list) {
 // ---------- история ----------
 let histTimer = null;
 
+// Chrome душит таймеры в фоновой вкладке (до 1 раза в минуту), поэтому
+// при работе из чата DeepSeek история и бейджи в панели выглядели
+// "замороженными". При возврате в панель обновляем их сразу.
+function refreshPanelOnReturn() {
+  if (document.visibilityState !== "visible") return;
+  pollState();
+  renderHistory();
+  if (term && term.refresh) term.refresh(0, term.rows - 1);
+}
+document.addEventListener("visibilitychange", refreshPanelOnReturn);
+window.addEventListener("focus", refreshPanelOnReturn);
+window.addEventListener("pageshow", refreshPanelOnReturn);
+
+function fmtDuration(ms) {
+  if (ms === null || ms === undefined) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}s`;
+  const m = Math.floor(ms / 60000);
+  const s = Math.round((ms % 60000) / 1000);
+  return `${m}m ${s}s`;
+}
+
 async function renderHistory() {
   const box = $("#history");
   const qEl = $("#hist-q");
@@ -675,9 +786,19 @@ async function renderHistory() {
       lastDate = d;
     }
     const tierCls = x.tier ? ` class="tier-${esc(x.tier)}"` : "";
-    html += `<div class="recent"><button class="do-replay" data-hid="${esc(x.id)}" title="Replay">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span> <code${tierCls}>${esc(x.raw)}</code></div>`;
+    const startedAt = (x.started_at || "").slice(11, 19);
+    const meta = [startedAt, fmtDuration(x.duration_ms)].filter(Boolean).join(" · ");
+    const tip = [
+      x.started_at ? `start: ${x.started_at}` : "",
+      x.finished_at ? `finish: ${x.finished_at}` : "",
+      x.duration_ms !== undefined && x.duration_ms !== null ? `duration: ${x.duration_ms} ms` : "",
+      x.exec_id ? `exec_id: ${x.exec_id}` : "",
+    ].filter(Boolean).join("\n");
+    html += `<div class="recent"${tip ? ` title="${esc(tip)}"` : ""}><button class="do-replay" data-hid="${esc(x.id)}" title="Replay">↻</button> <span class="st ${esc(x.state)}">${esc(x.state)}</span> <span class="rc">${x.exit_code ?? "-"}</span>${meta ? ` <span class="hist-meta">${esc(meta)}</span>` : ""} <code${tierCls}>${esc(x.raw)}</code></div>`;
   }
-  box.innerHTML = html || `<div class="empty">${t("empty")}</div>`;
+  box.innerHTML = html
+    ? `<div class="hist-inner">${html}</div>`
+    : `<div class="empty">${t("empty")}</div>`;
 
   box.querySelectorAll(".do-replay").forEach((b) => {
     b.onclick = () => {

@@ -36,6 +36,9 @@ class ExecRunner:
         self.mask_fn = mask_fn or (lambda s, a=None: s)
         self.records: dict[str, ExecRecord] = {}
         self.current_id: str | None = None
+        # Колбэк для History: команда могла попасть в историю как RUNNING
+        # (wait_seconds истёк раньше завершения), и её нужно дозаписать.
+        self.on_finish = None
         self._cancel = threading.Event()
         self._start_pos = 0
 
@@ -169,3 +172,9 @@ class ExecRunner:
             "exit_code": rec.exit_code,
             "output_tail": rec.output_tail,
         })
+
+        if self.on_finish is not None:
+            try:
+                self.on_finish(rec)
+            except Exception as e:
+                print(f"[bridge] on_finish({rec.id}): {e!r}")

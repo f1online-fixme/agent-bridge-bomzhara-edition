@@ -96,7 +96,7 @@ agent-bridge/
 ├── bootstrap/
 │		└── contract.md # правила для LLM
 ├── tests/ # 73 unit-теста + smoke.ps1
-└── logs/ # journal.jsonl, backups/, bridge.pid
+└── logs/ # journal.jsonl, history.jsonl, backups/, bridge.pid
 
 ---
 
@@ -345,3 +345,18 @@ MSI-шим. PSReadLine выключать. ConPTY Enter=CR.
 - декоративные символы (стрелки/эмодзи) в блоках — запрещены
   (content-гард отсекает);
 - длинные команды и интерактив — через `jobs` (см. п.6).
+
+---
+
+## 12. Журналы и тайминги команд
+
+- `logs/journal.jsonl` — полный аудит: `exec_start` / `exec_end` с
+  ISO-UTC `ts`, `exec_id`, состоянием и exit code.
+- `logs/history.jsonl` — история для панели. Для исполненных команд
+  хранит `exec_id` (связка с journal), `started` / `finished` (epoch),
+  `started_at` / `finished_at` (локальное время) и `duration_ms`.
+  `ts` / `date` — время запуска команды (для awaiting/rejected/file —
+  время создания записи).
+- Если команда не успела завершиться за `wait_seconds`, запись истории
+  создаётся со `state=RUNNING`, а по завершении дополняется через
+  `ExecRunner.on_finish` (`state`, `exit_code`, `finished`, `duration_ms`).

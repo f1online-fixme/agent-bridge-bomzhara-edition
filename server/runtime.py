@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
 import re
 import threading
 import time
@@ -100,7 +101,20 @@ class BypassState:
         self.counter += 1
 
 
+def _local_str(ts: float | None) -> str | None:
+    if ts is None:
+        return None
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+
+
 class History:
+    """Журнал команд (history.jsonl).
+
+    Для исполненных команд хранит связку с journal.jsonl по ``exec_id`` и
+    тайминги: ``started`` (epoch запуска), ``finished`` (epoch завершения),
+    ``duration_ms`` и человекочитаемые ``started_at`` / ``finished_at``.
+    """
+
     def __init__(self, log_dir: Path, capacity: int = 500):
         self._path = log_dir / "history.jsonl"
         self._cap = capacity
@@ -122,16 +136,94 @@ class History:
             print(f"[bridge] History: не удалось прочитать {self._path}: {e}")
 
     def add(self, rec: dict) -> None:
-        rec = {**rec,
-               "ts": time.time(),
-               "id": f"h_{int(time.time()*1000):x}",
-               "date": time.strftime("%d.%m.%Y %H:%M")}
+        rec = dict(rec)
+        now = time.time()
+        started = rec.get("started")
+        finished = rec.get("finished")
+        # ts/date — время запуска команды, если оно известно. Для записей
+        # awaiting/rejected/file это время создания записи.
+        anchor = started if started is not None else now
+        rec["ts"] = anchor
+        rec["id"] = f"h_{int(now * 1000):x}"
+        rec["date"] = time.strftime("%d.%m.%Y %H:%M", time.localtime(anchor))
+        if started is not None and "started_at" not in rec:
+            rec["started_at"] = _local_str(started)
+        if finished is not None:
+            if "finished_at" not in rec:
+                rec["finished_at"] = _local_str(finished)
+            if started is not None and "duration_ms" not in rec:
+                rec["duration_ms"] = max(0, int(round((finished - started) * 1000)))
         with self._lock:
             self._items.append(rec)
             self._items = self._items[-self._cap:]
+            self._append_locked(rec)
+
+    def _append_locked(self, rec: dict) -> None:
+        try:
+            with self._path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def finish_exec(self, rec) -> None:
+        """Дописать результат, если команда завершилась уже после
+        создания записи (history.add при state=RUNNING)."""
+        with self._lock:
+            item = None
+            for x in reversed(self._items):
+                if x.get("exec_id") == rec.id:
+                    item = x
+                    break
+            if item is None:
+                return
+            item["state"] = rec.state
+            if rec.exit_code is not None:
+                item["exit_code"] = rec.exit_code
+            if rec.finished is not None:
+                item["finished"] = rec.finished
+                item["finished_at"] = _local_str(rec.finished)
+                started = item.get("started")
+                if started is not None:
+                    item["duration_ms"] = max(
+                        0, int(round((rec.finished - started) * 1000)))
+            self._rewrite_locked(item.get("id"), rec.id)
+
+    def _rewrite_locked(self, rec_id: str | None, exec_id: str) -> None:
+        """Обновить запись в history.jsonl, сохранив все остальные строки.
+
+        В файле может быть больше записей, чем capacity в памяти, поэтому
+        читаем его целиком: старый аудит не теряется.
+        """
+        try:
+            raw_lines = self._path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        item = next((x for x in reversed(self._items)
+                     if x.get("id") == rec_id), None)
+        if item is None:
+            return
+        out: list[str] = []
+        changed = False
+        for line in raw_lines:
             try:
-                with self._path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                out.append(line)
+                continue
+            if not changed and obj.get("id") == rec_id and obj.get("exec_id") == exec_id:
+                obj.update(item)
+                line = json.dumps(obj, ensure_ascii=False)
+                changed = True
+            out.append(line)
+        if not changed:
+            return
+        tmp = self._path.with_name(self._path.name + ".tmp")
+        try:
+            tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+            os.replace(tmp, self._path)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -180,9 +272,7 @@ class AllQueue:
                 rec = await _wait_terminal(runner, exec_id, wait_seconds)
                 view = rec_view(rec, vault)
                 ctx.stats.record(plan.raw, view["exit_code"])
-                ctx.history.add({"raw": plan.raw, "target": item.target_name,
-                                 "state": view["state"], "exit_code": view["exit_code"],
-                                 "tier": item.tier})
+                ctx.history.add(_history_exec_record(plan.raw, item, view))
                 results.append({"target": item.target_name, "state": view["state"],
                                 "exit_code": view["exit_code"],
                                 "tail": _chat_tail(view["output_tail"])})
@@ -304,6 +394,22 @@ def rec_view(r, vault: SecretVault) -> dict:
         "output_tail": r.output_tail,
         "created": r.created, "finished": r.finished,
     }
+
+
+def _history_exec_record(raw: str, item, view: dict) -> dict:
+    """Запись истории с таймингами и связкой exec_id → journal.jsonl."""
+    rec = {
+        "raw": raw,
+        "target": item.target_name,
+        "state": view["state"],
+        "exit_code": view["exit_code"],
+        "tier": item.tier,
+        "exec_id": view["id"],
+        "started": view.get("created"),
+    }
+    if view.get("finished") is not None:
+        rec["finished"] = view["finished"]
+    return rec
 
 
 def _chat_tail(output_tail: str) -> str:
@@ -445,9 +551,7 @@ async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
         await asyncio.sleep(0.2)
     view = rec_view(runner.records[exec_id], vault)
     ctx.stats.record(raw, view["exit_code"])
-    ctx.history.add({"raw": raw, "target": item.target_name,
-                     "state": view["state"], "exit_code": view["exit_code"],
-                     "tier": item.tier})
+    ctx.history.add(_history_exec_record(raw, item, view))
     if view["state"] in TERMINAL_STATES:
         ctx.exec_done_published.add(exec_id)
     return view
