@@ -7,8 +7,10 @@ v0.5.15: Исправлен SyntaxError в докстринге (добавле�
 from __future__ import annotations
 
 import base64
+import json
 import re
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import yaml
 
@@ -17,6 +19,24 @@ _HOST_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _USER_RE = re.compile(r"^[a-z0-9_][a-z0-9._@\\-]*$", re.I)
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _RAW_RE = re.compile(r"^@([a-z0-9_:]+)\s*(.*)$", re.S)
+
+# --- RouterOS: безопасная грамматика @mt_N ---------------------------------
+# Разрешён только REST-путь + -X METHOD + -d/--data-raw '<json>' +
+# -H 'Content-Type|Accept: application/json'. Всё остальное отклоняется,
+# чтобы path/prefix не могли стать синтаксисом PowerShell.
+_ROUTEROS_METHODS = ("GET", "POST", "PATCH", "PUT", "DELETE")
+_ROUTEROS_JSON_HEADER = "Content-Type: application/json"
+_ROUTEROS_HEADER_RE = re.compile(
+    r"^(Content-Type|Accept):\s*application/json"
+    r"(?:\s*;\s*charset=utf-8)?$", re.I)
+# \w — буквы/цифры (в т.ч. Unicode), остальное — безопасные символы URL.
+# Запрещены: ; $ ` кавычки, пробелы, | > < ( ) { } # \ и control-символы.
+_ROUTEROS_PATH_RE = re.compile(r"^/[\w.~/*:@!%+,\-]*$", re.UNICODE)
+_ROUTEROS_QUERY_RE = re.compile(r"^[\w.~/*:@!&=%?+,\-]*$", re.UNICODE)
+_ROUTEROS_PATH_ERROR = (
+    "routeros: недопустимые символы в REST-пути "
+    "(запрещены ; $ ` кавычки, пробелы, | > < ( ) { } # \\ и т.п.)"
+)
 
 
 class ConfigError(ValueError):
@@ -140,6 +160,160 @@ def parse_raw(raw: str) -> tuple[str, str]:
     return m.group(1), m.group(2).strip()
 
 
+def _ps_quote(value: str) -> str:
+    """Строковый литерал PowerShell в одинарных кавычках.
+
+    build_wrapped() затем удваивает кавычки ещё раз для внешней обёртки
+    Invoke-Expression — это ожидаемо и сохраняет исходное значение.
+    """
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _routeros_tokens(command: str) -> list[tuple[str, str | None]]:
+    """Токенизатор простой грамматики @mt_N.
+
+    Возвращает (значение, кавычка), где кавычка — None, "'" или '"'.
+    Одинарные кавычки — данные, двойные допускаются только для -H
+    (значение проверяется отдельно). Внутри двойных кавычек запрещены
+    $ и backtick: иначе PowerShell раскроет их до проверки.
+    """
+    tokens: list[tuple[str, str | None]] = []
+    i, n = 0, len(command)
+    while i < n:
+        while i < n and command[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        ch = command[i]
+        if ch in ("'", '"'):
+            quote_ch = ch
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                ch = command[i]
+                if ch == quote_ch:
+                    if quote_ch == "'" and i + 1 < n and command[i + 1] == "'":
+                        buf.append("'")
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                if quote_ch == '"' and ch in "$`":
+                    raise ConfigError(
+                        "routeros: $ и backtick в двойных кавычках запрещены")
+                buf.append(ch)
+                i += 1
+            if not closed:
+                raise ConfigError("routeros: незакрытая кавычка")
+            tokens.append(("".join(buf), quote_ch))
+        else:
+            start = i
+            while i < n and not command[i].isspace() and command[i] not in "'\"":
+                i += 1
+            tokens.append((command[start:i], None))
+    return tokens
+
+
+def _validate_routeros_path(path: str) -> None:
+    path_part, sep, query = path.partition("?")
+    if not _ROUTEROS_PATH_RE.match(path_part):
+        raise ConfigError(_ROUTEROS_PATH_ERROR)
+    if sep and not _ROUTEROS_QUERY_RE.match(query):
+        raise ConfigError(_ROUTEROS_PATH_ERROR)
+
+
+def _encode_routeros_path(path: str) -> str:
+    """Percent-encoding пути и query. '/' и '*' сохраняем (RouterOS ID)."""
+    path_part, sep, query = path.partition("?")
+    encoded = quote(path_part, safe="/*:@!")
+    if sep:
+        encoded += "?" + quote(query, safe="=&+*,:@!?")
+    return encoded
+
+
+def _parse_routeros(command: str) -> tuple[str | None, str | None, str, list[str]]:
+    """Разбор @mt_N: (method, json_body, path, headers).
+
+    Грамматика намеренно узкая: любые флаги/токены вне неё — ConfigError,
+    а не «сырой prefix» в PowerShell.
+    """
+    if "\n" in command or "\r" in command:
+        raise ConfigError("routeros: команда должна быть одной строкой")
+    tokens = _routeros_tokens(command.strip())
+    if not tokens:
+        raise ConfigError("routeros: пустая команда")
+
+    method: str | None = None
+    body: str | None = None
+    path: str | None = None
+    headers: list[str] = []
+
+    i = 0
+    while i < len(tokens):
+        value, quoted = tokens[i]
+        if quoted is not None:
+            raise ConfigError(f"routeros: неожиданная строка {value!r}")
+        if value == "-X":
+            if method is not None:
+                raise ConfigError("routeros: -X указан дважды")
+            if i + 1 >= len(tokens) or tokens[i + 1][1] is not None:
+                raise ConfigError("routeros: после -X нужен метод без кавычек")
+            method = tokens[i + 1][0].upper()
+            if method not in _ROUTEROS_METHODS:
+                raise ConfigError(f"routeros: метод {method} не поддерживается")
+            i += 2
+            continue
+        if value in ("-d", "--data-raw"):
+            if body is not None:
+                raise ConfigError(f"routeros: {value} указан дважды")
+            if i + 1 >= len(tokens) or tokens[i + 1][1] != "'":
+                raise ConfigError(
+                    f"routeros: тело {value} должно быть в одинарных кавычках")
+            body = tokens[i + 1][0]
+            i += 2
+            continue
+        if value == "-H":
+            if i + 1 >= len(tokens) or tokens[i + 1][1] not in ("'", '"'):
+                raise ConfigError("routeros: -H требует значение в кавычках")
+            header = tokens[i + 1][0]
+            if not _ROUTEROS_HEADER_RE.match(header):
+                raise ConfigError(
+                    "routeros: -H поддерживает только "
+                    "Content-Type/Accept: application/json")
+            headers.append(header)
+            i += 2
+            continue
+        if value.startswith("-"):
+            raise ConfigError(f"routeros: неподдерживаемый флаг {value!r}")
+        if path is not None:
+            raise ConfigError(f"routeros: лишний токен {value!r}")
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", value, re.I):
+            raise ConfigError(
+                "routeros: полный URL не поддерживается — укажите REST-путь")
+        if not value.startswith("/"):
+            value = "/" + value
+        _validate_routeros_path(value)
+        path = value
+        i += 1
+
+    if path is None:
+        raise ConfigError("routeros: не указан REST-путь")
+
+    if body is not None:
+        try:
+            parsed = json.loads(body)
+        except ValueError as e:
+            raise ConfigError(
+                f"routeros: тело -d/--data-raw должно быть валидным JSON: {e}"
+            ) from e
+        body = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+        if method is None:
+            method = "POST"
+    return method, body, path, headers
+
+
 def rewrite(target: Target, command: str) -> str:
     if target.type == "powershell":
         return command
@@ -206,22 +380,24 @@ def rewrite(target: Target, command: str) -> str:
         )
 
     if target.type == "routeros":
-        auth = f"-u '{target.user}:{{{{{target.password_alias}}}}}'" if target.password_alias else ""
-        path = command.strip()
-        
-        if path.startswith("/"):
-            return f"curl -sk {auth} {target.protocol}://{target.host}/rest{path}"
-        if "http://" in path or "https://" in path:
-             return f"curl -sk {auth} {path}"
-             
-        m = re.search(r'(?:^|\s)(/[^\s]+)\s*$', path)
-        if m:
-            rest_path = m.group(1)
-            prefix = path[:m.start()].strip()
-            if re.search(r'-X\s+(PATCH|PUT|POST)', prefix, re.I) and '-H' not in prefix:
-                prefix += ' -H "Content-Type: application/json"'
-            return f"curl -sk {auth} {prefix} {target.protocol}://{target.host}/rest{rest_path}"
-            
-        return f"curl -sk {auth} {target.protocol}://{target.host}/rest/{path}"
+        method, body, path, headers = _parse_routeros(command)
+        url = (f"{target.protocol}://{target.host}/rest"
+               f"{_encode_routeros_path(path)}")
+
+        parts = ["curl", "-sk"]
+        if target.password_alias:
+            auth = target.user + ":{{" + target.password_alias + "}}"
+            parts += ["-u", _ps_quote(auth)]
+        if method is not None:
+            parts += ["-X", method]
+        for header in headers:
+            parts += ["-H", _ps_quote(header)]
+        if body is not None:
+            parts += ["-d", _ps_quote(body)]
+        if (method in ("POST", "PATCH", "PUT") or body is not None) \
+                and not any(h.lower().startswith("content-type:") for h in headers):
+            parts += ["-H", _ps_quote(_ROUTEROS_JSON_HEADER)]
+        parts.append(_ps_quote(url))
+        return " ".join(parts)
 
     raise ConfigError(f"неизвестный тип цели: {target.type}")

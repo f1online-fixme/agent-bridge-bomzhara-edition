@@ -1,3 +1,5 @@
+import shutil
+
 import pytest
 
 from server.router.pipeline import Pipeline
@@ -70,6 +72,13 @@ def _write(tmp_path, name, text):
     return p
 
 
+def _mt_target(name="mt1"):
+    import yaml as _y
+    from server.router.targets import _make_target
+    spec = _y.safe_load(HOSTS)["targets"][name]
+    return _make_target(name, spec)
+
+
 def test_rewrite_ssh_escaping():
     t = TargetRegistry().resolve("local")[0]
     assert rewrite(t, "x") == "x"
@@ -97,42 +106,195 @@ def test_rewrite_winrm():
 
 
 def test_rewrite_routeros():
-    import yaml as _y
-    from server.router.targets import _make_target, rewrite
-    mt = _y.safe_load(HOSTS)["targets"]["mt1"]
-    t = _make_target("mt1", mt)
-    
-    # Простой GET
+    from server.router.targets import rewrite
+    t = _mt_target()
+
+    # Простой GET: URL — отдельный PowerShell-литерал в одинарных кавычках
     rw1 = rewrite(t, "/system/resource")
-    assert rw1 == "curl -sk -u 'admin:{{p_mt}}' https://192.168.88.1/rest/system/resource"
-    
-    # PATCH с флагами (флаги должны быть ДО URL, иначе curl не поймёт)
+    assert rw1 == ("curl -sk -u 'admin:{{p_mt}}' "
+                   "'https://192.168.88.1/rest/system/resource'")
+
+    # PATCH: тело и URL квотируются, Content-Type добавляется bridge'ом
     rw2 = rewrite(t, "-X PATCH -d '{\"disabled\":\"true\"}' /interface/ether1")
-    expected = "curl -sk -u 'admin:{{p_mt}}' -X PATCH -d '{\"disabled\":\"true\"}' -H \"Content-Type: application/json\" https://192.168.88.1/rest/interface/ether1"
+    expected = ("curl -sk -u 'admin:{{p_mt}}' -X PATCH "
+                "-d '{\"disabled\":\"true\"}' "
+                "-H 'Content-Type: application/json' "
+                "'https://192.168.88.1/rest/interface/ether1'")
     assert rw2 == expected
 
 
 def test_rewrite_routeros_http():
-    import yaml as _y
-    from server.router.targets import _make_target, rewrite
-    mt = _y.safe_load(HOSTS)["targets"]["mt2"]
-    t = _make_target("mt2", mt)
+    from server.router.targets import rewrite
+    t = _mt_target("mt2")
     assert t.protocol == "http"
     rw = rewrite(t, "/interface")
-    assert rw == "curl -sk -u 'admin:{{p_mt}}' http://192.168.88.6/rest/interface"
+    assert rw == ("curl -sk -u 'admin:{{p_mt}}' "
+                  "'http://192.168.88.6/rest/interface'")
 
 
 def test_rewrite_routeros_patch():
-    import yaml as _y
-    from server.router.targets import _make_target, rewrite
-    mt = _y.safe_load(HOSTS)["targets"]["mt2"]
-    t = _make_target("mt2", mt)
-    
+    from server.router.targets import rewrite
+    t = _mt_target("mt2")
+
     cmd = "-X PATCH -d '{\"time-zone-name\":\"Europe/Riga\"}' /system/clock"
     rw = rewrite(t, cmd)
-    
-    expected = 'curl -sk -u \'admin:{{p_mt}}\' -X PATCH -d \'{"time-zone-name":"Europe/Riga"}\' -H "Content-Type: application/json" http://192.168.88.6/rest/system/clock'
+
+    expected = ("curl -sk -u 'admin:{{p_mt}}' -X PATCH "
+                "-d '{\"time-zone-name\":\"Europe/Riga\"}' "
+                "-H 'Content-Type: application/json' "
+                "'http://192.168.88.6/rest/system/clock'")
     assert rw == expected
+
+
+def test_rewrite_routeros_accepts_historical_h_and_data_raw():
+    """Реальные команды из журнала: -H и --data-raw должны работать."""
+    from server.router.targets import rewrite
+    t = _mt_target()
+
+    cmd = ("-X PATCH -H 'content-type: application/json' --data-raw "
+           "'{\"time-zone-name\":\"Europe/Riga\",\"time-zone-autodetect\":\"false\"}' "
+           "/system/clock")
+    rw = rewrite(t, cmd)
+    assert "-X PATCH" in rw
+    assert "-H 'content-type: application/json'" in rw
+    assert "-d '{\"time-zone-name\":\"Europe/Riga\"," \
+           "\"time-zone-autodetect\":\"false\"}'" in rw
+    assert rw.endswith("'https://192.168.88.1/rest/system/clock'")
+
+
+@pytest.mark.parametrize("cmd", [
+    "/interface; Write-Output PWN",
+    "/interface;$(Write-Output PWN)",
+    "/interface`whoami`",
+    "/interface | Invoke-Expression",
+    "/interface > C:\\temp\\pwn.txt",
+    "/interface with space",
+    "/interface'quote",
+    '/interface"quote',
+    "/interface{script}",
+    "/interface@(Write-Output PWN)",
+    "/interface#comment",
+    "/interface\\path",
+    "/interface&Write-Output",
+    "/interface?x=1&y=2; Write-Output PWN",
+    "/interface?x=$(Write-Output PWN)",
+])
+def test_rewrite_routeros_rejects_path_injection(cmd):
+    from server.router.targets import rewrite
+    with pytest.raises(ConfigError):
+        rewrite(_mt_target(), cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "https://evil.example/collect",
+    "http://169.254.169.254/latest/meta-data/",
+    "ftp://evil.example/file",
+])
+def test_rewrite_routeros_rejects_full_url(cmd):
+    from server.router.targets import rewrite
+    with pytest.raises(ConfigError):
+        rewrite(_mt_target(), cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "-X POST -d '{\"a\":\"b\"}'; Write-Output PWN /interface",
+    "-X POST -d '{\"a\":\"b\"}' /interface; Write-Output PWN",
+    "-X POST -d '{\"a\":\"b\"}' /interface ; Write-Output PWN",
+    "-X POST -d '{\"a\":\"b\"}' /interface | Invoke-Expression",
+    "-X POST -d '{\"a\":\"b\"}' /interface > C:\\temp\\pwn.txt",
+    "-X POST -d '{\"a\":\"b\"}' /interface extra",
+    "-X POST -d '{\"a\":\"b\"}' /interface -X PUT",
+    "-X POST -d '{\"a\":\"b\"}' -d '{\"c\":\"d\"}' /interface",
+    "-H 'X-Evil: x' /interface",
+    "--data-binary '{\"a\":\"b\"}' /interface",
+    "-X POST -d \"{\\\"a\\\":\\\"b\\\"}\" /interface",
+])
+def test_rewrite_routeros_rejects_bad_grammar(cmd):
+    from server.router.targets import rewrite
+    with pytest.raises(ConfigError):
+        rewrite(_mt_target(), cmd)
+
+
+def test_rewrite_routeros_accepts_charset_header():
+    from server.router.targets import rewrite
+    t = _mt_target()
+
+    rw = rewrite(t, "-X POST -H 'Content-Type: application/json; charset=utf-8' "
+                    "-d '{\"a\":\"b\"}' /interface")
+    assert "-H 'Content-Type: application/json; charset=utf-8'" in rw
+    # второй Content-Type не добавляется
+    assert rw.count("Content-Type") == 1
+
+
+def test_rewrite_routeros_encodes_path_and_query():
+    from server.router.targets import rewrite
+    t = _mt_target()
+
+    rw = rewrite(t, "/interface/a+b?x=1&y=2")
+    assert rw == ("curl -sk -u 'admin:{{p_mt}}' "
+                  "'https://192.168.88.1/rest/interface/a%2Bb?x=1&y=2'")
+
+    rw = rewrite(t, "/interface/имя")
+    assert "%D0%B8%D0%BC%D1%8F" in rw
+    assert rw.endswith("'")
+
+
+def test_rewrite_routeros_url_in_query_stays_on_target():
+    """URL в query — данные для RouterOS, а не SSRF на чужой хост."""
+    from server.router.targets import rewrite
+    rw = rewrite(_mt_target(), "/interface?url=https://evil.example")
+    assert rw == ("curl -sk -u 'admin:{{p_mt}}' "
+                  "'https://192.168.88.1/rest/interface"
+                  "?url=https:%2F%2Fevil.example'")
+
+
+def test_rewrite_routeros_json_body_is_quoted():
+    from server.router.targets import rewrite
+    t = _mt_target()
+
+    cmd = "-X POST -d '{\"x\":\"$(throw ''INJECTED'')\"}' /interface"
+    rw = rewrite(t, cmd)
+    assert rw == ("curl -sk -u 'admin:{{p_mt}}' -X POST "
+                  "-d '{\"x\":\"$(throw ''INJECTED'')\"}' "
+                  "-H 'Content-Type: application/json' "
+                  "'https://192.168.88.1/rest/interface'")
+
+
+def test_plan_routeros_valid(tmp_path):
+    p = make_pipeline(tmp_path)
+    plan = p.plan("@mt1 /interface")
+    assert not plan.issues
+    item = plan.items[0]
+    assert item.rewritten == ("curl -sk -u 'admin:{{p_mt}}' "
+                              "'https://192.168.88.1/rest/interface'")
+    assert item.tier == "reversible"
+    assert item.action == "confirm"
+
+
+def test_plan_routeros_injection_rejected(tmp_path):
+    p = make_pipeline(tmp_path)
+    plan = p.plan("@mt1 /interface; Write-Output PWN")
+    assert not plan.items
+    assert any(i.code == "target_syntax" for i in plan.issues)
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None,
+                    reason="pwsh not installed")
+def test_routeros_wrapped_body_not_executed():
+    """Реальный прогон через Invoke-Expression: $() в JSON не исполняется."""
+    import subprocess
+
+    from server.router.targets import Target, rewrite
+    from server.terminal.wrapper import build_wrapped, new_nonce
+
+    t = Target(name="mt_test", type="routeros", scope="vps",
+               host="127.0.0.1", user="admin", password_alias=None)
+    cmd = "-X POST -d '{\"x\":\"$(throw ''INJECTED'')\"}' /interface?x=1&y=2"
+    wrapped = build_wrapped(rewrite(t, cmd), new_nonce())
+    p = subprocess.run(["pwsh", "-NoProfile", "-Command", wrapped],
+                       capture_output=True, text=True, timeout=30)
+    out = (p.stdout or "") + (p.stderr or "")
+    assert "INJECTED" not in out
 
 
 def test_secret_with_dollar_sign(tmp_path):

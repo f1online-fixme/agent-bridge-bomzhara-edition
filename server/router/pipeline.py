@@ -6,7 +6,8 @@ import re
 from server.router import validate as V
 from server.router.policy import Decision, PolicyEngine
 from server.router.secrets import SecretError, SecretVault
-from server.router.targets import TargetRegistry, UnknownSelector, parse_raw, rewrite
+from server.router.targets import (ConfigError, TargetRegistry, UnknownSelector,
+                                   parse_raw, rewrite)
 
 _RAW_REMOTE_RE = re.compile(r"\b(ssh|scp|sftp|plink)\b", re.I)
 
@@ -58,7 +59,11 @@ class Pipeline:
 
 
         for t in targets:
-            rw = rewrite(t, command)
+            try:
+                rw = rewrite(t, command)
+            except ConfigError as e:
+                plan.issues.append(V.Issue("target_syntax", f"@{t.name}: {e}"))
+                continue
             # tier — семантика САМОЙ команды (read_only-паттерны заякорены на ^,
             # ssh-обёртка rewritten сломала бы их); скоуп цели влияет на action
             dec = self.policy.classify(t, command)

@@ -1,14 +1,16 @@
-/* agent-bridge panel — v44
+/* agent-bridge panel — v45
+   v45: kill-switch — ввод в терминал заблокирован при paused.
    v44: горизонтальная прокрутка истории — длинные команды не обрезаются.
    v43: в истории видны время запуска и длительность команды.
    v42: устойчивый SSE-поток терминала — переподключение после обрыва,
    заморозки фоновой вкладки и зависшего reader. */
-console.log("[bridge] app.js v44");
+console.log("[bridge] app.js v45");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
 try { token = localStorage.getItem("bridge_token") || ""; } catch {}
 let term = null;
+let paused = false;
 let streaming = false;
 let filePathHidden = "";
 
@@ -40,6 +42,7 @@ const i18n = {
     "stats-sec": " sec.",
     "btn-stats-reset": "Reset all",
     "term-hint": "Type directly in the terminal - input goes to the live session",
+    "term-hint-paused": "⏸ PAUSED — terminal input is blocked until RESUME",
     "exec-header": "Execution",
     "placeholder-cmd": "@vps_1 ufw status verbose - or - file from clipboard",
     "btn-clip": "📋 From clipboard",
@@ -113,6 +116,7 @@ const i18n = {
     "stats-sec": " сек.",
     "btn-stats-reset": "Обнулить всё",
     "term-hint": "Печатайте прямо в терминале — ввод уходит в живую сессию",
+    "term-hint-paused": "⏸ ПАУЗА — ввод в терминал заблокирован до RESUME",
     "exec-header": "Выполнение",
     "placeholder-cmd": "@vps_1 ufw status verbose — или — файл из буфера",
     "btn-clip": "📋 Из буфера",
@@ -186,6 +190,7 @@ const i18n = {
     "stats-sec": " 秒",
     "btn-stats-reset": "重置全部",
     "term-hint": "直接在终端输入 —— 输入将发送到实时会话",
+    "term-hint-paused": "⏸ 已暂停 —— 恢复前终端输入被禁用",
     "exec-header": "执行",
     "placeholder-cmd": "@vps_1 ufw status verbose —— 或 —— 来自剪贴板的文件",
     "btn-clip": "📋 来自剪贴板",
@@ -384,6 +389,7 @@ function initTerm() {
   term.open($("#terminal"));
   let buf = "", t = null;
   term.onData((d) => {
+    if (paused) return;
     buf += d;
     clearTimeout(t);
     t = setTimeout(async () => { const c = buf; buf = ""; await api("POST", "/api/type", { text: c, submit: false }); }, 25);
@@ -570,6 +576,16 @@ async function pollState() {
   setTokenBadge(token ? "ok" : "none");
 
   const d = st.data;
+  paused = !!d.paused;
+  if (term && term.options) {
+    try { term.options.disableStdin = paused; } catch {}
+  }
+  const hint = document.querySelector('.hint[data-i18n^="term-hint"]');
+  if (hint) {
+    const key = paused ? "term-hint-paused" : "term-hint";
+    hint.setAttribute("data-i18n", key);
+    hint.textContent = t(key);
+  }
   if (d.term && d.term.stream_len !== undefined && lastTermId > d.term.stream_len) {
     lastTermId = null;
     if (term && term.reset) {

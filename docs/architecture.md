@@ -252,8 +252,11 @@ LLM → блок → content (стабилизация, дедуп) → SW `POST
 считает локальный fit источником истины и повторно синхронизирует PTY.
 
 **8.6 Аварийный контур:**
-⛔ STOP → `interrupt()` + `approvals.clear()` + `paused=true` +
+⛔ STOP → `paused=true` + `interrupt()` + `approvals.clear()` +
 `bypass.off()` + `publish(killed)` → 429 на всё новое → ▶ resume.
+При `paused` панель блокирует ввод в терминал, а `/api/type`, `/api/edit`
+и `/api/bypass/on` отвечают 429; `AllQueue` проверяет паузу перед каждой
+целью серии.
 
 ---
 

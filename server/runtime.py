@@ -250,6 +250,10 @@ class AllQueue:
             vault: SecretVault = ctx.vault
             runner: ExecRunner = ctx.runner
             for item in plan.items:
+                if ctx.paused:
+                    results.append({"target": item.target_name,
+                                    "error": "paused (kill switch) — /api/resume"})
+                    continue
                 try:
                     command, used = vault.resolve(item.rewritten)
                 except SecretError as e:
@@ -262,6 +266,12 @@ class AllQueue:
                     results.append({"target": item.target_name,
                                     "error": "shell-сессия мертва — нужен перезапуск сервера"})
                     break
+                # Повторная проверка перед стартом: kill мог прийти, пока
+                # резолвились секреты/проверялась занятость терминала.
+                if ctx.paused:
+                    results.append({"target": item.target_name,
+                                    "error": "paused (kill switch) — /api/resume"})
+                    continue
                 exec_id = runner.start(command, raw=plan.raw, used_aliases=used)
                 if ctx.bypass.active:
                     ctx.bypass.tick()
@@ -525,6 +535,8 @@ def bypass_allows(item) -> bool:
 
 async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
     from fastapi import HTTPException
+    if ctx.paused:
+        raise HTTPException(429, "paused (kill switch) — /api/resume")
     vault: SecretVault = ctx.vault
     try:
         command, used = vault.resolve(item.rewritten)
@@ -535,6 +547,10 @@ async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
         raise HTTPException(409, f"terminal busy: {runner.current_id}")
     if not ctx.session.is_alive():
         raise HTTPException(503, "shell-сессия мертва — нужен перезапуск сервера")
+    # Повторная проверка перед стартом: kill мог прийти, пока резолвились
+    # секреты/проверялась занятость терминала.
+    if ctx.paused:
+        raise HTTPException(429, "paused (kill switch) — /api/resume")
     
     exec_id = runner.start(command, raw=raw, used_aliases=used)
     if ctx.bypass.active:

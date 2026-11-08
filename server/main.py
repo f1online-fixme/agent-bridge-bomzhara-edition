@@ -382,6 +382,8 @@ def api_reject(req: RejectRequest, _: None = Depends(require_token)):
 
 @app.post("/api/edit")
 async def api_edit(req: EditRequest, _: None = Depends(require_token)):
+    if ctx.paused:
+        raise HTTPException(429, "paused (kill switch) — /api/resume")
     ap = ctx.approvals.get(req.id)
     if not ap:
         raise HTTPException(404, "unknown approval")
@@ -390,11 +392,14 @@ async def api_edit(req: EditRequest, _: None = Depends(require_token)):
         raise HTTPException(422, "multi-target не поддерживается в одной карточке")
     item = plan.items[0]
     if item.action == "auto":
-        ctx.approvals.pop(req.id)
+        if not ctx.approvals.pop(req.id):
+            raise HTTPException(404, "unknown approval")
         ctx.journal.append({"event": "approval_edited", "approval_id": ap.id,
                             "raw_old": ap.raw, "raw_new": req.raw, "became_auto": True})
         return await execute(req.raw.strip(), item, approved=True, wait_seconds=15)
     updated = ctx.approvals.update(req.id, req.raw.strip(), item)
+    if not updated:
+        raise HTTPException(404, "unknown approval")
     ctx.journal.append({"event": "approval_edited", "approval_id": ap.id,
                         "raw_old": ap.raw, "raw_new": req.raw})
     return {"edited": updated.id, "action": updated.action, "rewritten": updated.rewritten_masked}
@@ -402,9 +407,11 @@ async def api_edit(req: EditRequest, _: None = Depends(require_token)):
 # ============================ Kill / resume ===================================
 @app.post("/api/kill")
 def api_kill(_: None = Depends(require_token)):
+    # paused — первым: новые запросы должны видеть kill-switch сразу,
+    # не дожидаясь interrupt/clear.
+    ctx.paused = True
     interrupted = ctx.runner.interrupt()
     cleared = ctx.approvals.clear()
-    ctx.paused = True
     ctx.bypass.off()
     ctx.journal.append({"event": "kill", "interrupted": interrupted,
                         "cleared": cleared, "bypass": "off"})
@@ -420,6 +427,8 @@ def api_resume(_: None = Depends(require_token)):
 # ================================ BYPASS ======================================
 @app.post("/api/bypass/on")
 def api_bypass_on(req: BypassRequest, _: None = Depends(require_token)):
+    if ctx.paused:
+        raise HTTPException(429, "paused (kill switch) — /api/resume")
     bp = ctx.bypass
     bp.on(req.level, req.prod_ok)
     ctx.journal.append({"event": "bypass_on", "level": req.level,
@@ -481,6 +490,8 @@ def api_execs(_: None = Depends(require_token)):
 
 @app.post("/api/type")
 def api_type(req: TypeRequest, _: None = Depends(require_token)):
+    if ctx.paused:
+        raise HTTPException(429, "paused (kill switch) — /api/resume")
     if req.text:
         try: ctx.runner.type_text(req.text, req.submit)
         except RuntimeError as e: raise HTTPException(503, str(e))
