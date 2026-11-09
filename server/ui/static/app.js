@@ -788,7 +788,7 @@ async function renderHistory() {
   const qEl = $("#hist-q");
   if (!box || !qEl) return;
   const q = qEl.value.trim();
-  const r = await api("GET", "/api/history?q=" + encodeURIComponent(q) + "&limit=150");
+  const r = await api("GET", "/api/history?q=" + encodeURIComponent(q) + "&limit=300");
   if (!r.ok) return;
   const items = r.data.items || [];
   $("#hist-count").textContent = items.length ? `(${items.length})` : "";

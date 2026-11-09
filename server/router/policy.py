@@ -100,6 +100,9 @@ DEFAULT_DESTRUCTIVE = [
     r"\bdiskpart\b|\bformat(\.com)?\b",
     r"\bgit\s+(push\s+--force|reset\s+--hard)\b",
     r"\bapt(-get)?\s+(remove|purge|autoremove)\b|\bdpkg\s+(-r|-P)\b",
+    # RouterOS: сброс конфигурации и восстановление backup необратимы.
+    r"/system/reset-configuration\b",
+    r"/system/backup/load\b",
 ]
 
 DEFAULT_SYSTEM = [

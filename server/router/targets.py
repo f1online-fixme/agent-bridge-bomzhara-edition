@@ -384,7 +384,9 @@ def rewrite(target: Target, command: str) -> str:
         url = (f"{target.protocol}://{target.host}/rest"
                f"{_encode_routeros_path(path)}")
 
-        parts = ["curl", "-sk"]
+        # Локальные RouterOS-цели не должны идти через корпоративный
+        # HTTP-прокси: иначе возможны обрывы и утечка Authorization прокси.
+        parts = ["curl", "-sk", "--noproxy", "'*'"]
         if target.password_alias:
             auth = target.user + ":{{" + target.password_alias + "}}"
             parts += ["-u", _ps_quote(auth)]

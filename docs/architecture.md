@@ -58,7 +58,7 @@ doc_version: 2.5 (strict RouterOS grammar, kill-switch, bypass prod_ok matrix, a
 └───────────────┬──────────────────────────────────────────────────────┘
                 │ ssh / winrm / curl (RouterOS REST)
                 ▼
-     [VPS Ubuntu] [WinRM-хосты] [MikroTik RouterOS] [Local pwsh]
+     [VPS Linux] [WinRM-хосты] [MikroTik RouterOS] [Local pwsh]
 ```
 
 Строгий порядок решения одной команды:
@@ -603,7 +603,7 @@ Per-command `New-PSSession` + `Invoke-Command -Session`.
 Rewrite:
 
 ```
-curl -sk -u 'admin:{{p_mt}}' -X PATCH \
+curl -sk --noproxy '*' -u 'admin:{{p_mt}}' -X PATCH \
   -d '{"disabled":"true"}' \
   -H 'Content-Type: application/json' \
   'https://192.168.88.1/rest/interface/ether1'
@@ -613,6 +613,9 @@ curl -sk -u 'admin:{{p_mt}}' -X PATCH \
 
 - `-sk`: `-s` (silent) + `-k` (TLS-проверка отключена). Только LAN;
   `www`/`www-ssl` не выставлять в интернет.
+- `--noproxy '*'`: локальная RouterOS-цель не должна идти через
+  `http_proxy`/`https_proxy` — иначе возможны обрывы и утечка
+  `Authorization` прокси на HTTP.
 - Пароль — через `-u 'user:{{alias}}'`, не в URL; в журнале/истории
   маскируется.
 - `Content-Type: application/json` добавляется автоматически для

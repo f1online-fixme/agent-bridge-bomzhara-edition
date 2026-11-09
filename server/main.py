@@ -523,7 +523,7 @@ def api_file(req: FileRequest, _: None = Depends(require_token)):
 
 # ================================ История =====================================
 @app.get("/api/history")
-def api_history(q: str = "", limit: int = 150, _: None = Depends(require_token)):
+def api_history(q: str = "", limit: int = 300, _: None = Depends(require_token)):
     return {"items": ctx.history.view(q or None, limit)}
 
 @app.post("/api/history/clear")

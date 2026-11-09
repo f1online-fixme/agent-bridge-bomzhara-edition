@@ -129,6 +129,12 @@ def test_runner_notifies_on_finish():
     assert rec.finished is not None
 
 
+def test_history_panel_requests_300_records():
+    src = APP_JS.read_text(encoding="utf-8")
+    assert "/api/history?q=" in src
+    assert "&limit=300" in src
+
+
 def test_history_has_horizontal_scroll_for_long_commands():
     css = STYLE_CSS.read_text(encoding="utf-8")
     assert "#history { flex: 1; min-height: 0; overflow: auto;" in css

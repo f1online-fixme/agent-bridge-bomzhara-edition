@@ -241,13 +241,18 @@ MikroTik и не добавляй маркеры завершения — bridge
 
 ### 10.1. Что писать для каждого транспорта
 
-| Цель | Транспорт | Что пишешь ты | Что добавляет bridge | Не пиши |
-|---|---|---|---|---|
-| `@local` | локальный pwsh | обычную PowerShell-команду | `Invoke-Expression` + nonce-маркер | обёртки для `@vps_N`/`@win_N`/`@mt_N`, маркеры |
-| `@vps_N` | SSH | команду для удалённого POSIX-шелла (sh/bash) | `ssh -i ... -p ... '...'`, удвоение `'` | `ssh ...` внутри команды |
-| `@win_N` | WinRM | обычную PowerShell-команду | `New-PSSession` + `Invoke-Command` + Base64 | `New-PSSession`, `Invoke-Command`, `[Console]::Out.WriteLine` |
-| `@mt_N` | MikroTik REST | REST-путь + метод/тело | `curl -sk -u ... https://host/rest...` | `curl`, если это не особый случай |
-| WSL через `@local` | WSL | `wsl --exec ...` | ничего | `wsl -- ...` с `$()`/`$var` без экранирования; пайп в `bash -s` без `tr -d '\r'` |
+| Цель       | Транспорт | Что пишешь ты                       | Что добавляет bridge               | Не пиши                                                                  |
+| ---------- | --------- | ----------------------------------- | ---------------------------------- | ------------------------------------------------------------------------ |
+| `@local`   | локальный | обычную PowerShell-команду          | `Invoke-Expression` + nonce-маркер | обёртки для `@vps_N` /`@win_N`/`@mt_N`, маркеры                          |
+|            | pwsh      |                                     |                                    |                                                                          |
+| `@vps_N`   | SSH       | команду для удалённого POSIX-шелла  | `ssh -i ... -p ... '...'` ,        | `ssh ...` внутри команды                                                 |
+|            |           | (sh/bash)                           | удвоение `'`                       |                                                                          |
+| `@win_N`   | WinRM     | обычную PowerShell-команду          | `New-PSSession` + `Invoke-Command` | `New-PSSession` , `Invoke-Command` , `[Console]::Out.WriteLine`          |
+|            |           |                                     | + Base64                           |                                                                          |
+| `@mt_N`    | MikroTik  | REST-путь + метод/тело              | `curl -sk -u ... https://host/rest | `curl` , если это не особый случай                                       |
+|            | REST      |                                     |  ...`                              |                                                                          |
+| WSL через  | WSL       | `wsl --exec ...`                    | ничего                             | `wsl -- ...` с `$()` /`$var` без экранирования; пайп в `bash -s` без     |
+| `@local`   |           |                                     |                                    | `tr -d '\r'`                                                             |
 
 ### 10.2. `@local`: PowerShell
 

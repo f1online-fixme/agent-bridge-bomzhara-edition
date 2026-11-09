@@ -111,12 +111,12 @@ def test_rewrite_routeros():
 
     # Простой GET: URL — отдельный PowerShell-литерал в одинарных кавычках
     rw1 = rewrite(t, "/system/resource")
-    assert rw1 == ("curl -sk -u 'admin:{{p_mt}}' "
+    assert rw1 == ("curl -sk --noproxy '*' -u 'admin:{{p_mt}}' "
                    "'https://192.168.88.1/rest/system/resource'")
 
     # PATCH: тело и URL квотируются, Content-Type добавляется bridge'ом
     rw2 = rewrite(t, "-X PATCH -d '{\"disabled\":\"true\"}' /interface/ether1")
-    expected = ("curl -sk -u 'admin:{{p_mt}}' -X PATCH "
+    expected = ("curl -sk --noproxy '*' -u 'admin:{{p_mt}}' -X PATCH "
                 "-d '{\"disabled\":\"true\"}' "
                 "-H 'Content-Type: application/json' "
                 "'https://192.168.88.1/rest/interface/ether1'")
@@ -128,7 +128,7 @@ def test_rewrite_routeros_http():
     t = _mt_target("mt2")
     assert t.protocol == "http"
     rw = rewrite(t, "/interface")
-    assert rw == ("curl -sk -u 'admin:{{p_mt}}' "
+    assert rw == ("curl -sk --noproxy '*' -u 'admin:{{p_mt}}' "
                   "'http://192.168.88.6/rest/interface'")
 
 
@@ -139,7 +139,7 @@ def test_rewrite_routeros_patch():
     cmd = "-X PATCH -d '{\"time-zone-name\":\"Europe/Riga\"}' /system/clock"
     rw = rewrite(t, cmd)
 
-    expected = ("curl -sk -u 'admin:{{p_mt}}' -X PATCH "
+    expected = ("curl -sk --noproxy '*' -u 'admin:{{p_mt}}' -X PATCH "
                 "-d '{\"time-zone-name\":\"Europe/Riga\"}' "
                 "-H 'Content-Type: application/json' "
                 "'http://192.168.88.6/rest/system/clock'")
@@ -231,7 +231,7 @@ def test_rewrite_routeros_encodes_path_and_query():
     t = _mt_target()
 
     rw = rewrite(t, "/interface/a+b?x=1&y=2")
-    assert rw == ("curl -sk -u 'admin:{{p_mt}}' "
+    assert rw == ("curl -sk --noproxy '*' -u 'admin:{{p_mt}}' "
                   "'https://192.168.88.1/rest/interface/a%2Bb?x=1&y=2'")
 
     rw = rewrite(t, "/interface/имя")
@@ -243,7 +243,7 @@ def test_rewrite_routeros_url_in_query_stays_on_target():
     """URL в query — данные для RouterOS, а не SSRF на чужой хост."""
     from server.router.targets import rewrite
     rw = rewrite(_mt_target(), "/interface?url=https://evil.example")
-    assert rw == ("curl -sk -u 'admin:{{p_mt}}' "
+    assert rw == ("curl -sk --noproxy '*' -u 'admin:{{p_mt}}' "
                   "'https://192.168.88.1/rest/interface"
                   "?url=https:%2F%2Fevil.example'")
 
@@ -254,7 +254,7 @@ def test_rewrite_routeros_json_body_is_quoted():
 
     cmd = "-X POST -d '{\"x\":\"$(throw ''INJECTED'')\"}' /interface"
     rw = rewrite(t, cmd)
-    assert rw == ("curl -sk -u 'admin:{{p_mt}}' -X POST "
+    assert rw == ("curl -sk --noproxy '*' -u 'admin:{{p_mt}}' -X POST "
                   "-d '{\"x\":\"$(throw ''INJECTED'')\"}' "
                   "-H 'Content-Type: application/json' "
                   "'https://192.168.88.1/rest/interface'")
@@ -265,7 +265,7 @@ def test_plan_routeros_valid(tmp_path):
     plan = p.plan("@mt1 /interface")
     assert not plan.issues
     item = plan.items[0]
-    assert item.rewritten == ("curl -sk -u 'admin:{{p_mt}}' "
+    assert item.rewritten == ("curl -sk --noproxy '*' -u 'admin:{{p_mt}}' "
                               "'https://192.168.88.1/rest/interface'")
     assert item.tier == "reversible"
     assert item.action == "confirm"
@@ -315,6 +315,22 @@ def test_plan_destructive_confirm_id(tmp_path):
     plan = p.plan("@vps1 rm -rf /tmp/build")
     assert plan.items[0].action == "confirm_id"
     assert plan.items[0].tier == "destructive"
+
+
+def test_routeros_reset_configuration_is_destructive(tmp_path):
+    p = make_pipeline(tmp_path)
+    plan = p.plan(
+        "@mt1 -X POST -d '{\"no-defaults\":\"yes\"}' /system/reset-configuration")
+    assert plan.items[0].tier == "destructive"
+    assert plan.items[0].action == "confirm_id"
+
+
+def test_routeros_backup_load_is_destructive(tmp_path):
+    p = make_pipeline(tmp_path)
+    plan = p.plan(
+        "@mt1 -X POST -d '{\"name\":\"flash/old.backup\"}' /system/backup/load")
+    assert plan.items[0].tier == "destructive"
+    assert plan.items[0].action == "confirm_id"
 
 
 def test_overlay_prod(tmp_path):

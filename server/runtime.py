@@ -227,7 +227,7 @@ class History:
             except OSError:
                 pass
 
-    def view(self, q: str | None = None, limit: int = 150) -> list[dict]:
+    def view(self, q: str | None = None, limit: int = 300) -> list[dict]:
         with self._lock:
             items = list(reversed(self._items))
         if q:
