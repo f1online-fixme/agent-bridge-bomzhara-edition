@@ -1,10 +1,11 @@
-/* agent-bridge panel — v45
+/* agent-bridge panel — v46
+   v46: FULL без prod_ok больше не обещает автономию на prod-целях.
    v45: kill-switch — ввод в терминал заблокирован при paused.
    v44: горизонтальная прокрутка истории — длинные команды не обрезаются.
    v43: в истории видны время запуска и длительность команды.
    v42: устойчивый SSE-поток терминала — переподключение после обрыва,
    заморозки фоновой вкладки и зависшего reader. */
-console.log("[bridge] app.js v45");
+console.log("[bridge] app.js v46");
 
 const $ = (s) => document.querySelector(s);
 let token = "";
@@ -58,7 +59,7 @@ const i18n = {
     "bypass-header": "⚡ BYPASS Mode",
     "bypass-desc": "All commands are executed without confirmation. Results are automatically returned to the chat dialog (FULL).",
     "bypass-soft": "SOFT — everything auto, except destructive and prod targets (card without pin)",
-    "bypass-full": "FULL — full autonomy, including destructive and prod (isolated machines only!)",
+    "bypass-full": "FULL — full autonomy, including destructive; prod targets only with the checkbox below (isolated machines only!)",
     "bypass-prod": "I confirm: allow mutations on prod targets",
     "btn-bypass-cancel": "Cancel",
     "btn-bypass-on": "Enable",
@@ -132,7 +133,7 @@ const i18n = {
     "bypass-header": "⚡ Режим BYPASS",
     "bypass-desc": "Все команды исполняются без подтверждений. Результаты автоматически возвращаются в чат-диалог (FULL).",
     "bypass-soft": "SOFT — всё авто, кроме destructive и prod-целей (карточка без пина)",
-    "bypass-full": "FULL — полная автономия, включая destructive и prod (только для изолированных машин!)",
+    "bypass-full": "FULL — полная автономия, включая destructive; prod-цели — только с галкой ниже (только для изолированных машин!)",
     "bypass-prod": "Подтверждаю: разрешаю мутации на prod-целях",
     "btn-bypass-cancel": "Отмена",
     "btn-bypass-on": "Включить",
@@ -206,7 +207,7 @@ const i18n = {
     "bypass-header": "⚡ BYPASS 模式",
     "bypass-desc": "所有命令无需确认即执行。结果将自动返回对话窗口 (FULL)。",
     "bypass-soft": "SOFT —— 全部自动，除破坏性和 prod 目标外（卡片无需 PIN 码）",
-    "bypass-full": "FULL —— 完全自主，包括破坏性和 prod 目标（仅限隔离机器！）",
+    "bypass-full": "FULL —— 完全自主，包括破坏性命令；prod 目标仅限勾选下方选项（仅限隔离机器！）",
     "bypass-prod": "我确认：允许对 prod 目标进行修改",
     "btn-bypass-cancel": "取消",
     "btn-bypass-on": "启用",

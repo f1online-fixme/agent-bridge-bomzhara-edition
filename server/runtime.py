@@ -526,10 +526,13 @@ def bypass_allows(item) -> bool:
     bp = ctx.bypass
     if not bp.active:
         return False
-    if is_destructive_item(item):
-        return bp.level == "full"
+    # prod-проверка строго раньше destructive: destructive на prod-цели
+    # требует и FULL, и отдельного prod_ok. Иначе FULL без prod_ok
+    # исполнял бы rm -rf на prod без карточки и пина.
     if _is_prod_target(item.target_name):
         return bp.level == "full" and bp.prod_ok
+    if is_destructive_item(item):
+        return bp.level == "full"
     return True
 
 
