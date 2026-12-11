@@ -8,13 +8,13 @@ auth:
   extension_id: acdmidelodaanidigmmonfljekcjibmc
 
 terminal:
-  shell: auto               # auto в†’ pwsh, fallback powershell
+  shell: auto               # auto → pwsh, fallback powershell
   cols: 160
   rows: 40
-  cwd: null                 # СЂР°Р±РѕС‡Р°СЏ РґРёСЂРµРєС‚РѕСЂРёСЏ СЃРµСЃСЃРёРё
-  ready_timeout: 15         # СЃРµРє, РѕР¶РёРґР°РЅРёРµ __BRIDGE_READY__
-  quiet_timeout: 3.0        # С‚РёС€РёРЅР° в†’ РїСЂРѕРІРµСЂРєР° NEEDS_INPUT
-  hard_timeout: 900         # СЃРµРє, Р°Р±СЃРѕР»СЋС‚РЅС‹Р№ РїСЂРµРґРµР» РєРѕРјР°РЅРґС‹
+  cwd: null                 # рабочая директория сессии
+  ready_timeout: 15         # сек, ожидание __BRIDGE_READY__
+  quiet_timeout: 3.0        # тишина → проверка NEEDS_INPUT
+  hard_timeout: 900         # сек, абсолютный предел команды
 
 output:
   tail_lines: 400

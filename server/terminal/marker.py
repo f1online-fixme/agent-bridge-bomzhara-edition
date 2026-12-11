@@ -28,7 +28,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("free_text", re.compile(r"\?\s*$")),
 ]
 
-_PROMPT_PREFIX_RE = re.compile(r"^(?:PS [^>]{0,120}>|BRIDGE>|>>)\s*")
+_PROMPT_PREFIX_RE = re.compile(r"^(?:PS [^>]{0,120}>|BRIDGE>)\s*")
 
 # v0.5.7: отсеивание прогресс-баров
 _PROGRESS_LINE_RE = re.compile(
@@ -104,7 +104,10 @@ def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str
         if not s.strip():
             continue
 
-        # 3) Префиксы BRIDGE> / PS >
+        # 3) Префиксы BRIDGE> / PS >; отдельная строка ">>" — продолжение
+        # ввода, но ">> quoted text" — реальные данные и не срезается.
+        if s.strip() == ">>":
+            continue
         s = _PROMPT_PREFIX_RE.sub("", s)
         if not s.strip():
             continue
@@ -126,8 +129,6 @@ def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str
         # 5) Структурные куски обёртки
         if flat == "$LASTEXITCODE=$null":
             continue
-        if "__bridge_ok" in flat or "__eap" in flat:
-            continue
         if flat.startswith("$rc=if") and "__RDY_" in flat:
             continue
             
@@ -138,7 +139,9 @@ def clean_output(piece: str, command: str, nonce: str | None = None) -> list[str
     cmd_flat = "".join(command.split())
     while out:
         f = "".join(out[0].split())
-        if cmd_flat and cmd_flat in f:
+        # Только точное эхо команды. Подстрочное совпадение (`ls` в `pools`)
+        # съедало реальный вывод.
+        if cmd_flat and f == cmd_flat:
             out.pop(0)
         else:
             break

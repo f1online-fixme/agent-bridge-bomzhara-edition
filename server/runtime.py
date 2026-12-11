@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import hashlib
 import hmac
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import uuid
@@ -19,7 +21,7 @@ from pydantic import BaseModel, Field
 from server.router.pipeline import Pipeline
 from server.router.policy import SessionStats
 from server.router.secrets import SecretError, SecretVault
-from server.router.targets import TargetRegistry
+from server.router.targets import TargetRegistry, rewrite
 from server.state.journal import Journal
 from server.state.runner import TERMINAL_STATES, ExecRunner
 from server.state.store import ApprovalStore
@@ -52,28 +54,51 @@ ctx = RuntimeCtx()
 class EventBus:
     def __init__(self, capacity: int = 10000):
         self._events: list[tuple[int, dict]] = []
+        self._ids: list[int] = []
         self._next_id = 1
         self._lock = threading.Lock()
-        self._capacity = capacity
-        self._event = threading.Event()
+        self._cond = threading.Condition(self._lock)
+        self._version = 0
+        self._capacity = max(1, int(capacity))
 
     def publish(self, kind: str, **data) -> int:
-        with self._lock:
+        with self._cond:
             eid = self._next_id
             self._next_id += 1
             self._events.append((eid, {"id": eid, "kind": kind, **data, "ts": time.time()}))
+            self._ids.append(eid)
             if len(self._events) > self._capacity:
                 self._events = self._events[-self._capacity:]
-        self._event.set()
+                self._ids = self._ids[-self._capacity:]
+            self._version += 1
+            self._cond.notify_all()
         return eid
 
     def since(self, last_id: int) -> list[dict]:
         with self._lock:
-            return [e for eid, e in self._events if eid > last_id]
+            # id монотонны: бинарный поиск вместо сканирования всего буфера
+            # на каждый SSE-опрос.
+            idx = bisect.bisect_right(self._ids, last_id)
+            return [e for _eid, e in self._events[idx:]]
 
     def wait(self, timeout: float) -> None:
-        self._event.wait(timeout)
-        self._event.clear()
+        """Синхронное ожидание нового события (для не-async вызывающих)."""
+        with self._cond:
+            version = self._version
+            self._cond.wait_for(lambda: self._version != version, timeout)
+
+    async def wait_async(self, timeout: float) -> None:
+        """Не блокировать event-loop: ожидание уходит в рабочий поток.
+
+        Версия снимается до ожидания, поэтому несколько подписчиков не
+        «съедают» пробуждение друг друга (в отличие от общего Event.clear).
+        """
+        def _wait() -> None:
+            with self._cond:
+                version = self._version
+                self._cond.wait_for(lambda: self._version != version, timeout)
+
+        await asyncio.to_thread(_wait)
 
 
 class BypassState:
@@ -144,7 +169,7 @@ class History:
         # awaiting/rejected/file это время создания записи.
         anchor = started if started is not None else now
         rec["ts"] = anchor
-        rec["id"] = f"h_{int(now * 1000):x}"
+        rec["id"] = f"h_{uuid.uuid4().hex[:12]}"
         rec["date"] = time.strftime("%d.%m.%Y %H:%M", time.localtime(anchor))
         if started is not None and "started_at" not in rec:
             rec["started_at"] = _local_str(started)
@@ -227,7 +252,8 @@ class History:
             except OSError:
                 pass
 
-    def view(self, q: str | None = None, limit: int = 300) -> list[dict]:
+    def view(self, q: str | None = None, limit: int = 150) -> list[dict]:
+        limit = max(0, min(int(limit), 1000))
         with self._lock:
             items = list(reversed(self._items))
         if q:
@@ -238,6 +264,25 @@ class History:
     def clear_view(self) -> None:
         with self._lock:
             self._items = []
+
+
+def _resolve_exec_command(item, vault: SecretVault) -> tuple[str, set[str]]:
+    """Подставить секреты в команду перед исполнением.
+
+    WinRM кодирует команду в base64 внутри rewrite(), поэтому плейсхолдеры
+    нужно раскрыть до кодирования. Для остальных целей достаточно
+    подстановки в уже готовую rewritten-строку.
+    """
+    command, used = vault.resolve(item.rewritten)
+    target = getattr(item, "target", None)
+    original = getattr(item, "command", None)
+    if (target is not None and getattr(target, "type", None) == "winrm"
+            and original is not None):
+        resolved, used_original = vault.resolve(original)
+        rebuilt = rewrite(target, resolved)
+        command, used_rebuilt = vault.resolve(rebuilt)
+        used = used | used_original | used_rebuilt
+    return command, used
 
 
 class AllQueue:
@@ -255,7 +300,7 @@ class AllQueue:
                                     "error": "paused (kill switch) — /api/resume"})
                     continue
                 try:
-                    command, used = vault.resolve(item.rewritten)
+                    command, used = _resolve_exec_command(item, vault)
                 except SecretError as e:
                     results.append({"target": item.target_name, "error": str(e)})
                     continue
@@ -359,18 +404,59 @@ class ExtFileRequest(BaseModel):
     url: str = Field(default="", max_length=500)
 
 
-_ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
-_BAD_PATH_CHARS = set('<>"|?*\x00')
+_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_BAD_PATH_CHARS = set('<>"|?*\x00\r\n')
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+# Зарезервированные имена Win32 действуют в любом каталоге и с расширением.
+_WIN32_DEVICE_RE = re.compile(
+    r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", re.I)
+
+
+def _has_win32_device_name(path: str) -> bool:
+    for part in re.split(r"[\\/]", path):
+        stem = part.rstrip(" .").split(".", 1)[0].rstrip(" .")
+        if _WIN32_DEVICE_RE.match(stem):
+            return True
+    return False
 
 
 class FileValidationError(Exception):
     pass
 
 
+def atomic_write_text(dest: Path, text: str) -> None:
+    """Запись через временный файл рядом с целью + атомарный replace."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp",
+                                    dir=str(dest.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def _create_file_approval(path: str, content: str, source: str | None = None):
     p = path.strip().strip('"')
-    if _BAD_PATH_CHARS.intersection(p) or not _ABS_PATH_RE.match(p):
+    if not p or _BAD_PATH_CHARS.intersection(p):
         raise FileValidationError(f"нужен абсолютный путь без спецсимволов: {p}")
+    if p.startswith(("\\\\", "//")):
+        raise FileValidationError(f"UNC-пути запрещены: {p}")
+    if not _ABS_PATH_RE.match(p):
+        raise FileValidationError(f"нужен абсолютный путь: {p}")
+    if ":" in p[2:]:
+        raise FileValidationError("NTFS alternate data streams запрещены")
+    if _SURROGATE_RE.search(p) or _SURROGATE_RE.search(content):
+        raise FileValidationError("некорректная Unicode-строка (lone surrogate)")
+    if _has_win32_device_name(p):
+        raise FileValidationError(f"зарезервированное имя Windows: {p}")
     if Path(p).is_dir():
         raise FileValidationError(f"путь указывает на существующий каталог: {p}")
     existed = Path(p).exists()
@@ -398,10 +484,12 @@ def _create_file_approval(path: str, content: str, source: str | None = None):
 
 
 def rec_view(r, vault: SecretVault) -> dict:
+    mask_out = getattr(vault, "mask_output", vault.mask)
     return {
         "id": r.id, "command": vault.mask(r.command, r.used_aliases), "state": r.state,
-        "exit_code": r.exit_code, "prompt_hint": r.prompt_hint,
-        "output_tail": r.output_tail,
+        "exit_code": r.exit_code,
+        "prompt_hint": mask_out(r.prompt_hint),
+        "output_tail": mask_out(r.output_tail),
         "created": r.created, "finished": r.finished,
     }
 
@@ -431,7 +519,9 @@ def _chat_tail(output_tail: str) -> str:
     tail = (output_tail or "(нет вывода)").strip("\n\r").rstrip()
     
     if len(tail) > max_chars:
-        omitted = len(tail) - 2 * head_chars
+        # При мисконфиге head*2 > max не показываем отрицательное «пропущено».
+        head_chars = max(0, min(head_chars, (max_chars - 24) // 2))
+        omitted = max(0, len(tail) - 2 * head_chars)
         tail = f"{tail[:head_chars]}\n… [пропущено {omitted} симв.] …\n{tail[-head_chars:]}"
     return tail
 
@@ -542,7 +632,7 @@ async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     vault: SecretVault = ctx.vault
     try:
-        command, used = vault.resolve(item.rewritten)
+        command, used = _resolve_exec_command(item, vault)
     except SecretError as e:
         raise HTTPException(422, str(e))
     runner: ExecRunner = ctx.runner
@@ -590,22 +680,24 @@ _ext_lock = threading.Lock()
 
 
 def ext_dedup(msg_hash: str) -> bool:
-    key = (msg_hash, int(time.time() // 90))
+    now = time.time()
     with _ext_lock:
-        if key in _ext_seen:
+        last = _ext_seen.get(msg_hash)
+        if last is not None and now - last < 90:
             return True
-        _ext_seen[key] = None
+        _ext_seen[msg_hash] = now
+        _ext_seen.move_to_end(msg_hash)
         while len(_ext_seen) > 400:
             _ext_seen.popitem(last=False)
     return False
 
 
 _JOBS_RE = re.compile(
-    r"^(?:@(?P<target>[a-z0-9_]+)\s+)?jobs\s+"
+    r"^(?:@(?P<target>[A-Za-z0-9_]+)\s+)?jobs\s+"
     r"(?P<op>status|wait|type|kill)\s+"
     r"(?P<exec_id>cmd_[a-f0-9]{10})"
-    r"(?:\s+(?P<arg>.*))?$",
-    re.IGNORECASE | re.DOTALL,
+    r"(?:\s+(?P<arg>[^\r\n]*))?$",
+    re.IGNORECASE,
 )
 
 
@@ -644,8 +736,15 @@ def _publish_exec_done_if_terminal(rec, adapter: str) -> bool:
 
 
 async def handle_jobs(op: str, exec_id: str, arg: str,
-                      adapter: str) -> dict:
+                      adapter: str, target: str | None = None) -> dict:
     runner: ExecRunner = ctx.runner
+    if target and target.lower() != "local":
+        ctx.journal.append({"event": "jobs_reject_foreign_target", "op": op,
+                            "exec_id": exec_id, "adapter": adapter,
+                            "target": target})
+        return {"ok": False, "executed": False,
+                "reply_text": (f"[bridge] ✗ jobs выполняется только на @local "
+                               f"(получено @{target})")}
     rec = runner.records.get(exec_id)
     if not rec:
         ctx.journal.append({"event": "jobs_miss", "op": op,
@@ -702,12 +801,39 @@ async def handle_jobs(op: str, exec_id: str, arg: str,
                                f"{op_l} применим только к активной команде")}
 
     if op_l == "type":
-        text = (arg or "").rstrip("\n").rstrip("\r")
+        if rec.state != "NEEDS_INPUT":
+            ctx.journal.append({"event": "jobs_type_reject_state",
+                                "exec_id": exec_id, "adapter": adapter,
+                                "state": rec.state})
+            return {"ok": False, "executed": False, "exec_id": exec_id,
+                    "reply_text": (f"[bridge] ✗ jobs type: команда не ждёт ввода "
+                                   f"(state={rec.state}); доступно только в NEEDS_INPUT")}
+        raw_text = arg or ""
+        if "\n" in raw_text or "\r" in raw_text:
+            return {"ok": False, "executed": False, "exec_id": exec_id,
+                    "reply_text": "[bridge] ✗ jobs type: перевод строки запрещён — "
+                                  "интерактивный ответ должен быть одной строкой"}
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_text):
+            return {"ok": False, "executed": False, "exec_id": exec_id,
+                    "reply_text": "[bridge] ✗ jobs type: control-символы запрещены"}
+        text = raw_text.rstrip("\n\r")
         if not text:
             return {"ok": False, "executed": False, "exec_id": exec_id,
                     "reply_text": "[bridge] ✗ jobs type: пустой текст"}
         try:
-            runner.type_text(text, submit=True)
+            type_current = getattr(runner, "type_current", None)
+            if callable(type_current):
+                sent = type_current(exec_id, text, submit=True)
+                if not sent:
+                    ctx.journal.append({"event": "jobs_type_reject_race",
+                                        "exec_id": exec_id, "adapter": adapter,
+                                        "state": rec.state})
+                    return {"ok": False, "executed": False, "exec_id": exec_id,
+                            "reply_text": (f"[bridge] ✗ jobs type: команда уже "
+                                           f"завершилась или не ждёт ввода "
+                                           f"(state={rec.state})")}
+            else:
+                runner.type_text(text, submit=True)
         except RuntimeError as e:
             return {"ok": False, "executed": False, "exec_id": exec_id,
                     "reply_text": f"[bridge] ✗ {e}"}

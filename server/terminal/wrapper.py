@@ -32,6 +32,12 @@ NONCE_LEN = 16
 MARKER_RE = r"__RDY_([0-9a-f]{16})_(-?\d+)__(?=\r?\n|$)"
 MARKER_ANY_RE = r"__RDY_[0-9a-f]{16}_-?\d+__"
 
+# Типографские апострофы в PowerShell — обычные строковые кавычки; без
+# нормализации они ломают обёртку Invoke-Expression (нечётное число ').
+_TYPOGRAPHIC_APOSTROPHES = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+})
+
 
 def new_nonce() -> str:
     return secrets.token_hex(NONCE_LEN // 2)
@@ -56,7 +62,7 @@ def mask_markers(text: str) -> str:
 
 
 def build_wrapped(command: str, nonce: str) -> str:
-    cmd = command.strip().replace("'", "''")
+    cmd = command.strip().translate(_TYPOGRAPHIC_APOSTROPHES).replace("'", "''")
     return (
         "$LASTEXITCODE = $null; "
         "$__eap = $ErrorActionPreference; $ErrorActionPreference = 'Stop'; "

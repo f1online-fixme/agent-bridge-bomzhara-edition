@@ -9,13 +9,20 @@ from server.router.secrets import SecretError, SecretVault
 from server.router.targets import (ConfigError, TargetRegistry, UnknownSelector,
                                    parse_raw, rewrite)
 
-_RAW_REMOTE_RE = re.compile(r"\b(ssh|scp|sftp|plink)\b", re.I)
+# Только командная позиция: `ls ~/.ssh` — это путь, а не raw ssh.
+_RAW_REMOTE_RE = re.compile(
+    r"(?:^|[\s;&|(])(?:ssh|scp|sftp|plink)\b", re.I)
 
 
 class PlanItem:
-    def __init__(self, target_name: str, rewritten: str, dec: Decision):
+    def __init__(self, target_name: str, rewritten: str, dec: Decision,
+                 command: str | None = None, target=None):
         self.target_name, self.rewritten = target_name, rewritten
         self.tier, self.action, self.rule = dec.tier, dec.action, dec.rule
+        # Для WinRM: rewrite() кодирует команду в base64, поэтому при
+        # исполнении её нужно пересобрать после подстановки секретов.
+        self.command = command
+        self.target = target
 
 
 class Plan:
@@ -73,5 +80,6 @@ class Pipeline:
             if dec.tier == "read_only" and V.has_unquoted_redirect(command):
                 dec = Decision("reversible", "confirm" if dec.action == "auto" else dec.action,
                                "redirect:write")
-            plan.items.append(PlanItem(t.name, rw, dec))
+            plan.items.append(PlanItem(t.name, rw, dec,
+                                       command=command, target=t))
         return plan

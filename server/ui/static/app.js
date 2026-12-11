@@ -691,7 +691,7 @@ function renderPending(list) {
       <pre class="rewritten" title="wrapped command">${esc(p.rewritten)}</pre>
       <div class="rule">${esc(p.rule)}</div>
       <div class="row buttons">
-        ${pinRequired ? `<input class="typed" maxlength="2" placeholder="${t("badge-pin")}">` : ""}	  
+        ${pinRequired ? `<input class="typed" maxlength="4" placeholder="${t("badge-pin")}">` : ""}
         <button class="primary do-approve">${t("btn-approve")}</button>
         ${isFile ? "" : `<button class="do-edit">${t("btn-edit")}</button>`}
         <button class="danger do-reject">${t("btn-reject")}</button>
@@ -788,7 +788,7 @@ async function renderHistory() {
   const qEl = $("#hist-q");
   if (!box || !qEl) return;
   const q = qEl.value.trim();
-  const r = await api("GET", "/api/history?q=" + encodeURIComponent(q) + "&limit=300");
+  const r = await api("GET", "/api/history?q=" + encodeURIComponent(q) + "&limit=150");
   if (!r.ok) return;
   const items = r.data.items || [];
   $("#hist-count").textContent = items.length ? `(${items.length})` : "";

@@ -14,9 +14,36 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from functools import lru_cache
+from server.router.syntax import (has_command_substitution,
+                                  has_parenthesized_expression,
+                                  has_unquoted_brace, split_segments)
 from server.router.targets import Target
 
 _RANK = {"auto": 0, "confirm": 1, "confirm_id": 2}
+
+# Типографские тире/минусы не должны обходить правила: PowerShell принимает
+# U+2013/U+2014 в качестве префикса параметра (`–Recurse`). Нормализация
+# выполняется только для классификации, исходная команда не меняется.
+_DASHES = str.maketrans({
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-",
+    "\u2014": "-", "\u2015": "-", "\u2212": "-",
+})
+
+# Чтение этих файлов не может быть auto, даже если команда выглядит
+# read-only: в них токены и пароли.
+_SENSITIVE_PATH_RE = re.compile(
+    r"(?:^|[\s'\"\\/])(?:secrets\.yaml|token\.secret|\.env)\b"
+    r"|\.ssh[\\/]id_rsa\b",
+    re.I,
+)
+
+# `curl ... | bash` после split_segments превращается в два безобидных
+# сегмента, поэтому проверяем исходную команду целиком.
+_PIPE_SHELL_RE = re.compile(
+    r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b",
+    re.I,
+)
 
 # ранжирование tier'ов ДЛЯ составной команды: при разбиении по сегментам
 # берём самый строгий tier среди всех сегментов. read_only — единственный
@@ -24,58 +51,19 @@ _RANK = {"auto": 0, "confirm": 1, "confirm_id": 2}
 _TIER_RANK = {"read_only": 0, "reversible": 1, "system": 2, "destructive": 3}
 
 def _split_segments(command: str) -> list[str]:
-  """Грубое разбиение по ; , | (и ||) и & (и &&) вне кавычек. Одиночный &
-  в POSIX-шеллах (bash/ash — в т.ч. ssh/OpenWRT-цели) — оператор фона,
-  такой же реальный разделитель команд, как ; — без него 'ls & touch x'
-  классифицировался бы одним сегментом по первому слову. Разбиение может
-  только ужесточить итоговый tier, никогда не ослабить — лишний сплит не
-  теряет уже найденную опасность ни в одном сегменте.
+  """Разбиение по ; , | (и ||) и & (и &&) вне кавычек.
+
+  Реализация вынесена в server.router.syntax: она учитывает экранирование
+  кавычек (\" в POSIX, `" и удвоенные кавычки в PowerShell) и берёт
+  объединение разметки обоих диалектов. Разбиение может только ужесточить
+  итоговый tier, никогда не ослабить — лишний сплит не теряет уже
+  найденную опасность ни в одном сегменте.
 
   Исключение: &1, &2, &> — часть синтаксиса redirect (stderr → stdout
   или в файл), а не разделитель команд. Без этого 'echo hi 2>&1'
   разрезалось бы на 'echo hi 2' и '1', а '1' — неопознанная команда
   → fallback reversible, что ложно поднимало tier read_only-команды."""
-  parts, buf, q = [], [], None
-  i, n = 0, len(command)
-  while i < n:
-      ch = command[i]
-      if q:
-          if ch == q:
-              q = None
-          buf.append(ch)
-          i += 1
-          continue
-      if ch in "'\"":
-          q = ch
-          buf.append(ch)
-          i += 1
-          continue
-      if ch in ";|":
-          parts.append("".join(buf))
-          buf = []
-          i += 1
-          continue
-      if ch == "&":
-          # && — разделитель команд
-          if i + 1 < n and command[i + 1] == "&":
-              parts.append("".join(buf))
-              buf = []
-              i += 2
-              continue
-          # &1, &2, &> — часть redirect, НЕ разделитель
-          if i + 1 < n and (command[i + 1].isdigit() or command[i + 1] == ">"):
-              buf.append(ch)
-              i += 1
-              continue
-          # одиночный & — разделитель (фоновое исполнение)
-          parts.append("".join(buf))
-          buf = []
-          i += 1
-          continue
-      buf.append(ch)
-      i += 1
-  parts.append("".join(buf))
-  return parts
+  return split_segments(command)
 
 DEFAULT_MATRIX = {
     "vps": {"read_only": "auto", "reversible": "confirm", "destructive": "confirm_id", "system": "confirm_id"},
@@ -88,21 +76,21 @@ DEFAULT_TAG_OVERLAYS = {
 }
 
 DEFAULT_DESTRUCTIVE = [
-    r"\brm\s+-[a-zA-Z]*[rf]", r"\bdd\s", r"\bmkfs(\.\w+)?\b",
+    r"\brm\s+(?:-[a-zA-Z]*[rf]\b|--(?:recursive|force|no-preserve-root)\b)",
+    r"\bdd\s", r"\bmkfs(\.\w+)?\b",
     r"\bufw\s+(enable|reset|disable|delete|flush)\b",
     r"\b(reboot|shutdown|poweroff|halt)\b",
     r"\b(useradd|adduser|userdel|usermod|deluser|groupdel|passwd)\b",
     r"\bchmod\s+-R\b|\bchown\s+-R\b", r"\bhistory\s+-c\b",
     r"\bssh-keygen\b|\bssh-copy-id\b",
     r"\bdocker\s+(system\s+prune|rmi|rm\b|volume\s+rm)\b",
-    r"\b(kill|pkill|killall)\b", r"\btruncate\s",
+    r"^\s*(?:kill|pkill|killall)\b", r"\btruncate\s",
     r"Remove-Item\b[^|;&]*-Recurse", r"\bClear-(EventLog|History)\b",
-    r"\bdiskpart\b|\bformat(\.com)?\b",
+    r"^\s*(?:rd|rmdir)\s+/s\b",
+    r"\bdiskpart\b|\bformat(?:\.com)?(?=\s|$)",
     r"\bgit\s+(push\s+--force|reset\s+--hard)\b",
+    r"\bgit\s+branch\b[^|;&]*(?:\s-[a-zA-Z]*[dDmMcCf]\b|--(?:delete|move|copy|force))\b",
     r"\bapt(-get)?\s+(remove|purge|autoremove)\b|\bdpkg\s+(-r|-P)\b",
-    # RouterOS: сброс конфигурации и восстановление backup необратимы.
-    r"/system/reset-configuration\b",
-    r"/system/backup/load\b",
 ]
 
 DEFAULT_SYSTEM = [
@@ -114,17 +102,33 @@ DEFAULT_SYSTEM = [
     r"\b(Enable|Disable)-\w+", r"\b(New|Remove|Set)-Net\w+",
     r"\b(Register|Unregister)-ScheduledTask\b|\bschtasks\b",
     r"\bAdd-MpPreference\b|\bbcdedit\b",
+    # Изменение системного состояния, замаскированное под read-only команду.
+    r"^\s*date\s+(?:-s\b|--set\b)",
+    r"^\s*hostname\s+(?!-)",
+    r"\bsystemctl\s+(?:start|stop|restart|reload|try-restart|"
+    r"force-reload|enable|disable|mask|unmask|kill)\b",
+    r"\bcrontab\s+(?:-r\b|-e\b)",
+    r"\biptables\b[^|;&]*\s(?:-F|--flush|-X|--delete-chain)\b",
+    r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b",
+    r"\bjournalctl\b[^|;&]*\s--rotate\b",
+    r"\b(?:Restart|Stop)-Computer\b",
 ]
 
 DEFAULT_READ_ONLY = [
     r"^(Get-|Test-|Measure-|Select-|Sort-|Where-|ForEach-|ConvertTo-|ConvertFrom-|Out-String|Compare-Object)\b",
-    r"^(ls|dir|cat|head|tail|df|du|free|ps\b|id|whoami|uname|hostname|uptime|pwd|date|which|type|wc|stat|file)\b",
+    r"^(ls|dir|cat|head|tail|df|du|free|ps\b|id|whoami|uname|hostname|uptime|pwd|date|which|type|wc|stat|file|lsblk)\b",
     r"^(ufw\s+status|systemctl\s+(status|is-active|is-enabled|list-)|journalctl\s+[^|;&]*-\w*\s)",
-    r"^(docker\s+(ps|images|inspect|version|info)|git\s+(status|log|diff|show|branch)|ip\s+(addr|route|link)\s+show|ss\s|netstat)",
+    r"^(docker\s+(ps|images|inspect|version|info)|ip\s+(addr|route|link)\s+show|ss\s|netstat)",
+    r"^git\s+(status|log|show)\b",
+    r"^git\s+diff\b(?![^|;&]*--output\b)",
+    r"^git\s+branch(?:\s+(?:-a|-r|-v|-vv|--list|--show-current))?\s*$",
     r"^(ping|tracepath|traceroute|dig|nslookup|host)\b",
     r"^(Test-NetConnection|Test-Connection|Resolve-DnsName|Get-NetTCPConnection|Get-NetAdapter)\b",
     r"^(echo|printf|Write-(Output|Host|Information))\b",
-    r"^find\b(?!.*(\s-delete\b|\s-exec\b|\s-ok\b))",
+    r"^find\b(?!.*\s-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b)",
+    # Форматтеры только печатают уже полученные объекты.
+    r"^(?:Format-(?:Table|List|Wide|Custom|Hex)|Out-Host|Out-Default)\b",
+    r"^(?:grep|egrep|fgrep)\b",
 ]
 
 @dataclass(frozen=True)
@@ -145,17 +149,52 @@ class PolicyEngine:
         self.overlays = {**DEFAULT_TAG_OVERLAYS, **(cfg.get("tag_overlays") or {})}
         self.target_over = cfg.get("targets") or {}
 
+    @lru_cache(maxsize=2048)
     def _classify_segment(self, segment: str) -> tuple[str, str]:
         """Tier ОДНОГО сегмента (уже без ; и | вне кавычек внутри него же)."""
+        segment = segment.translate(_DASHES)
         if any(rx.search(segment) for rx in self.rx_destructive):
             return "destructive", "pattern:destructive"
         if any(rx.search(segment) for rx in self.rx_system):
             return "system", "pattern:system"
         if any(rx.search(segment) for rx in self.rx_read_only):
+            # read-only-паттерны заякорены на начало сегмента и не видят
+            # подвыражения/scriptblock/скобочные аргументы внутри. Такие
+            # конструкции исполняют произвольный код — auto запрещён.
+            if (has_command_substitution(segment)
+                    or has_parenthesized_expression(segment)
+                    or has_unquoted_brace(segment)):
+                return "reversible", "guard:shell_syntax"
             return "read_only", "pattern:read_only"
         return "reversible", "fallback:default-deny"
 
+    def _decide(self, target: Target, tier: str, rule: str) -> Decision:
+        action = (self.target_over.get(target.name, {}).get(tier)
+                  or self.matrix.get(target.scope, {}).get(tier)
+                  or "confirm_id")
+        for tag in target.tags:
+            ov = self.overlays.get(tag, {}).get(tier)
+            if ov and _RANK.get(ov, 0) > _RANK.get(action, 0):
+                action = ov
+                rule += f"+overlay:{tag}"
+        return Decision(tier, action, rule)
+
     def classify(self, target: Target, command: str) -> Decision:
+        # RouterOS REST: GET (без тела) — чтение, любой другой метод меняет
+        # состояние роутера и требует PIN независимо от scope.
+        if target.type == "routeros":
+            from server.router.targets import _parse_routeros
+            try:
+                method, body, _path, _headers = _parse_routeros(command)
+            except ValueError:
+                pass
+            else:
+                if method in (None, "GET") and body is None:
+                    # GET не меняет состояние, но остаётся default-deny:
+                    # RouterOS-путь не проверяется read-only-паттернами.
+                    return self._decide(target, "reversible", "routeros:read")
+                return self._decide(target, "system", "routeros:mutating")
+
         segments = [s.strip() for s in _split_segments(command) if s.strip()]
         if not segments:
             tier, rule = "reversible", "fallback:empty"
@@ -168,15 +207,19 @@ class PolicyEngine:
             if len(segments) > 1:
                 rule += ":composite"
 
-        action = (self.target_over.get(target.name, {}).get(tier)
-                  or self.matrix.get(target.scope, {}).get(tier)
-                  or "confirm_id")
-        for tag in target.tags:
-            ov = self.overlays.get(tag, {}).get(tier)
-            if ov and _RANK.get(ov, 0) > _RANK.get(action, 0):
-                action = ov
-                rule += f"+overlay:{tag}"
-        return Decision(tier, action, rule)
+        if _PIPE_SHELL_RE.search(command) and _TIER_RANK[tier] < _TIER_RANK["system"]:
+            tier, rule = "system", "guard:pipe_shell"
+
+        dec = self._decide(target, tier, rule)
+        if any(_SENSITIVE_PATH_RE.search(s.translate(_DASHES))
+               for s in segments):
+            if dec.tier == "read_only":
+                dec = Decision("reversible", "confirm_id",
+                               dec.rule + "+hardgate:sensitive_path")
+            else:
+                dec = Decision(dec.tier, "confirm_id",
+                               dec.rule + "+hardgate:sensitive_path")
+        return dec
 
 class SessionStats:
     """Информационные счётчики сессии для оператора:

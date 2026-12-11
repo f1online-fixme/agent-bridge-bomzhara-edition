@@ -2,7 +2,8 @@
  $root = "C:\my-projects\agent-bridge"
  $pidFile = "$root\logs\bridge.pid"
  $healthUrl = "http://127.0.0.1:8765/api/health"
- $token = "dev-token-1"
+ $tokenFile = "$root\config\token.secret"
+ $token = (Get-Content $tokenFile -Raw -ErrorAction Stop).Trim()
  $log = "$root\logs\watchdog.log"
 
 function Log($msg) {

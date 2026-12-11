@@ -29,13 +29,18 @@ class ExecRecord:
 
 
 class ExecRunner:
-    def __init__(self, session, cfg: dict, journal, mask_fn=None):
+    MAX_RECORDS = 500
+
+    def __init__(self, session, cfg: dict, journal, mask_fn=None,
+                 output_mask_fn=None):
         self.session = session
         self.cfg = cfg
         self.journal = journal
         self.mask_fn = mask_fn or (lambda s, a=None: s)
+        self.output_mask_fn = output_mask_fn or self.mask_fn
         self.records: dict[str, ExecRecord] = {}
         self.current_id: str | None = None
+        self._id_lock = threading.Lock()
         # Колбэк для History: команда могла попасть в историю как RUNNING
         # (wait_seconds истёк раньше завершения), и её нужно дозаписать.
         self.on_finish = None
@@ -54,14 +59,44 @@ class ExecRunner:
                          used_aliases=used_aliases or set())
         self.records[exec_id] = rec
         self.current_id = exec_id
-        self._cancel.clear()
-        self._start_pos = len(self.session.capture)
-        self.session.write(build_wrapped(command, nonce))
-        self.journal.append({"event": "exec_start", "exec_id": exec_id,
-                             "command": self.mask_fn(command, rec.used_aliases)})
-        threading.Thread(target=self._watch, args=(rec,), daemon=True,
-                         name=f"watch-{exec_id}").start()
+        self._evict_records()
+        try:
+            self._cancel.clear()
+            self._start_pos = len(self.session.capture)
+            # Журнал — до записи в PTY: сбой логирования не должен
+            # запускать команду, которую никто не отследит.
+            self.journal.append({"event": "exec_start", "exec_id": exec_id,
+                                 "command": self.mask_fn(command, rec.used_aliases)})
+            self.session.write(build_wrapped(command, nonce))
+            threading.Thread(target=self._watch, args=(rec,), daemon=True,
+                             name=f"watch-{exec_id}").start()
+        except Exception as e:
+            rec.state = "ERROR"
+            rec.finished = time.time()
+            with self._id_lock:
+                if self.current_id == exec_id:
+                    self.current_id = None
+            try:
+                self.journal.append({"event": "exec_start_failed",
+                                     "exec_id": exec_id, "error": repr(e)})
+            except Exception:
+                pass
+            raise
         return exec_id
+
+    def _evict_records(self) -> None:
+        """Не даём словарю записей расти бесконечно.
+
+        Удаляем только завершённые записи (текущая и RUNNING не трогаем),
+        начиная с самых старых.
+        """
+        if len(self.records) <= self.MAX_RECORDS:
+            return
+        finished = [rid for rid, r in self.records.items()
+                    if rid != self.current_id and r.state in TERMINAL_STATES]
+        excess = len(self.records) - self.MAX_RECORDS
+        for rid in finished[:excess]:
+            self.records.pop(rid, None)
 
     def interrupt(self) -> bool:
         if not self.busy():
@@ -92,6 +127,20 @@ class ExecRunner:
             raise RuntimeError("shell-сессия мертва — нужен перезапуск сервера")
         self.session.write(text + ("\n" if submit else ""))
 
+    def type_current(self, exec_id: str, text: str, submit: bool = True) -> bool:
+        """Атомарно: команда всё ещё активна и ждёт ввода → отправить текст.
+
+        Проверка current_id и запись в PTY выполняются под одним локом,
+        чтобы завершение команды не успело подменить адресата."""
+        with self._id_lock:
+            if self.current_id != exec_id:
+                return False
+            rec = self.records.get(exec_id)
+            if rec is None or rec.state != "NEEDS_INPUT":
+                return False
+            self.type_text(text, submit=submit)
+            return True
+
     def _watch(self, rec: ExecRecord) -> None:
         t = self.cfg["terminal"]
         tail_n = self.cfg["output"]["tail_lines"]
@@ -121,6 +170,17 @@ class ExecRunner:
                     return
 
                 if time.monotonic() > deadline:
+                    # Жёсткий таймаут должен не просто бросить наблюдение:
+                    # прерываем команду Ctrl+C и через 2 секунды добиваем
+                    # оставшиеся дочерние процессы (если сессия жива).
+                    try:
+                        self.session.write("\x03")
+                        self.journal.append({"event": "ctrl_c",
+                                             "exec_id": rec.id,
+                                             "reason": "hard_timeout"})
+                    except Exception as e:
+                        print(f"[bridge] hard_timeout ctrl_c: {e!r}")
+                    threading.Timer(2.0, self._kill_children).start()
                     self._finish(rec, "TIMEOUT", tail_n)
                     return
 
@@ -129,7 +189,7 @@ class ExecRunner:
                     try:
                         lines = clean_output(piece, rec.command, rec.nonce)
                         if lines:
-                            rec.output_tail = self.mask_fn(
+                            rec.output_tail = self.output_mask_fn(
                                 mask_markers("\n".join(lines[-tail_n:])),
                                 rec.used_aliases)
                     except Exception as e:
@@ -144,13 +204,14 @@ class ExecRunner:
                             rec.prompt_hint = guess.line
                             self.journal.append({
                                 "event": "needs_input", "exec_id": rec.id,
-                                "kind": guess.kind, "line": self.mask_fn(guess.line, rec.used_aliases),
+                                "kind": guess.kind, "line": self.output_mask_fn(guess.line, rec.used_aliases),
                             })
                     elif rec.state == "NEEDS_INPUT":
                         rec.state = "RUNNING"
         finally:
-            if self.current_id == rec.id:
-                self.current_id = None
+            with self._id_lock:
+                if self.current_id == rec.id:
+                    self.current_id = None
 
     def _finish(self, rec: ExecRecord, state: str, tail_n: int, extra_note: str | None = None) -> None:
         lines = clean_output(self.session.capture.since(self._start_pos),
@@ -159,7 +220,7 @@ class ExecRunner:
             lines = lines + [extra_note]
         rec.state = state
         rec.finished = time.time()
-        rec.output_tail = self.mask_fn(mask_markers("\n".join(lines[-tail_n:])),
+        rec.output_tail = self.output_mask_fn(mask_markers("\n".join(lines[-tail_n:])),
                                        rec.used_aliases)
 
         if state == "INTERRUPTED" and not rec.output_tail:

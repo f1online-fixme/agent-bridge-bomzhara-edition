@@ -59,6 +59,12 @@ def load_config(path: Path | None = None) -> dict:
     if cfg_path.exists():
         user = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
     cfg = _deep_merge(DEFAULTS, user)
+    # log_dir в конфиге относителен корня проекта, а не текущего CWD:
+    # иначе запуск из другого каталога создаёт логи в неожиданном месте.
+    log_dir = Path(cfg["paths"]["log_dir"])
+    if not log_dir.is_absolute():
+        log_dir = ROOT / log_dir
+    cfg["paths"]["log_dir"] = str(log_dir)
     cfg["_root"] = str(ROOT)
     return cfg
     

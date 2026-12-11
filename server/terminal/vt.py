@@ -19,6 +19,8 @@ import pyte
 ANSI_RE = re.compile(
     r"\x1b\[[0-9;?]*[ -/]*[@-~]"            # CSI ... финальный байт
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"   # OSC ... BEL/ST
+    r"|\x1b\([0-9A-Za-z]"                   # charset designation ESC ( B
+    r"|\x1b[=>]"                             # keypad mode ESC = / ESC >
     r"|\x1b[@-Z\\-_]"                        # прочие двухсимвольные ESC
     r"|[\x00-\x08\x0b\x0c\x0e-\x1a\x7f]"     # C0, исключая 09 0a 0d
 )
@@ -37,6 +39,11 @@ class OutputCapture:
         self._max = max_chars
         self._strip = strip
         self._lock = threading.Lock()
+        # watcher/SSE могут многократно запрашивать один и тот же диапазон
+        # (например, since(0) для полного экрана) — не пересобираем 1 МБ
+        # и не прогоняем ANSI-regex заново, пока буфер не изменился.
+        self._since_key: tuple[int, int] | None = None
+        self._since_text = ""
         self.last_visible_mono: float = time.monotonic()
 
     def feed(self, data) -> None:
@@ -74,8 +81,13 @@ class OutputCapture:
             end = self._dropped + self._kept
             if pos >= end:
                 return "", end
+            key = (pos, end)
+            if self._since_key == key:
+                return self._since_text, end
             s = "".join(self._chunks)[pos - self._dropped:]
-            return (strip_ansi(s) if self._strip else s), end
+            out = strip_ansi(s) if self._strip else s
+            self._since_key, self._since_text = key, out
+            return out, end
 
 
 class ScreenView:
@@ -86,12 +98,22 @@ class ScreenView:
         self.stream = pyte.Stream(self.screen)
         self._dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._lock = threading.Lock()
+        self._feed_errors = 0
 
     def feed(self, data) -> None:
         with self._lock:
             if isinstance(data, bytes):
                 data = self._dec.decode(data)
-            self.stream.feed(data)
+            try:
+                self.stream.feed(data)
+            except Exception as e:
+                # pyte падает на части невалидных CSI-последовательностей.
+                # Экран — косметика, логика читает OutputCapture; сбой
+                # парсера не должен убивать reader всего терминала.
+                self._feed_errors += 1
+                if self._feed_errors == 1:
+                    print(f"[bridge] ScreenView.feed: {e!r} — сброс VT-экрана")
+                self.stream = pyte.Stream(self.screen)
 
     def resize(self, cols: int, rows: int) -> None:
         """Подогнать VT-экран под размер PTY (панель auto-fit)."""

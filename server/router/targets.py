@@ -17,8 +17,12 @@ import yaml
 _HOST_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 # v0.5.15: добавлен \ для префиксов вида MicrosoftAccount\user или DOMAIN\user
 _USER_RE = re.compile(r"^[a-z0-9_][a-z0-9._@\\-]*$", re.I)
-_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-_RAW_RE = re.compile(r"^@([a-z0-9_:]+)\s*(.*)$", re.S)
+# Имена целей и селекторы регистронезависимы: @VPS1 = @vps1, но при
+# неоднозначности (foo/Foo) угадывать нельзя — UnknownSelector.
+_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+# Берём весь токен селектора, чтобы неизвестное имя не обрезалось и
+# попадало в сообщение unknown_target целиком.
+_RAW_RE = re.compile(r"^@(\S+)\s*(.*)$", re.S)
 
 # --- RouterOS: безопасная грамматика @mt_N ---------------------------------
 # Разрешён только REST-путь + -X METHOD + -d/--data-raw '<json>' +
@@ -62,7 +66,18 @@ class Target:
     protocol: str = "https"      # только для routeros
 
 
+def _tags_tuple(value) -> tuple[str, ...]:
+    """tags: [prod] → ('prod',), tags: prod → ('prod',), не строка-итератор."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    return tuple(str(tag) for tag in value)
+
+
 def _make_target(name: str, spec: dict) -> Target:
+    if not isinstance(spec, dict):
+        raise ConfigError(f"{name}: описание цели должно быть mapping")
     t = spec.get("type")
     if t not in ("ssh", "powershell", "winrm", "routeros"):
         raise ConfigError(f"{name}: type должен быть ssh|powershell|winrm|routeros")
@@ -71,10 +86,10 @@ def _make_target(name: str, spec: dict) -> Target:
         if spec.get("identity") is not None:
             raise ConfigError(f"{name}: identity не применима к powershell-цели")
         return Target(name=name, type=t, scope=spec.get("scope", "windows-local"),
-                      tags=tuple(spec.get("tags") or []))
+                      tags=_tags_tuple(spec.get("tags")))
 
     host = str(spec.get("host", ""))
-    if not _HOST_RE.match(host):
+    if not _HOST_RE.fullmatch(host):
         raise ConfigError(f"{name}: плохой host {host!r}")
         
     default_user = "root" if t == "ssh" else "admin"
@@ -84,7 +99,10 @@ def _make_target(name: str, spec: dict) -> Target:
 
     try:
         default_port = 22 if t == "ssh" else (5985 if t == "winrm" else 443)
-        port = int(spec.get("port", default_port))
+        raw_port = spec.get("port", default_port)
+        if isinstance(raw_port, bool):
+            raise ValueError("bool")
+        port = int(raw_port)
     except (TypeError, ValueError):
         raise ConfigError(f"{name}: плохой port {spec.get('port')!r}")
         
@@ -100,7 +118,7 @@ def _make_target(name: str, spec: dict) -> Target:
     password_alias = spec.get("password")
     if password_alias is not None:
         password_alias = str(password_alias)
-        if not re.match(r"^[a-z0-9_]+$", password_alias):
+        if not re.match(r"^[A-Za-z0-9_]+$", password_alias):
             raise ConfigError(f"{name}: password должен быть алиасом секрета (a-z0-9_)")
 
     protocol = spec.get("protocol", "https").lower()
@@ -112,7 +130,7 @@ def _make_target(name: str, spec: dict) -> Target:
     scope = spec.get("scope", "windows-local" if t == "winrm" else "vps")
 
     return Target(name=name, type=t, scope=scope,
-                  tags=tuple(spec.get("tags") or []), host=host, user=user,
+                  tags=_tags_tuple(spec.get("tags")), host=host, user=user,
                   port=port, tty=bool(spec.get("tty", False)),
                   identity=identity, password_alias=password_alias,
                   protocol=protocol)
@@ -123,6 +141,7 @@ class TargetRegistry:
         self._targets: dict[str, Target] = {
             "local": Target(name="local", type="powershell", scope="windows-local")
         }
+        self._names_ci: dict[str, list[str]] = {"local": ["local"]}
         if hosts_yaml_path:
             from pathlib import Path
             p = Path(hosts_yaml_path)
@@ -134,6 +153,7 @@ class TargetRegistry:
                     if name in self._targets:
                         raise ConfigError(f"дубль цели {name!r}")
                     self._targets[name] = _make_target(name, spec or {})
+                    self._names_ci.setdefault(name.casefold(), []).append(name)
 
     def resolve(self, selector: str) -> list[Target]:
         if selector == "all" or selector.startswith("all:"):
@@ -144,13 +164,23 @@ class TargetRegistry:
             if not pool:
                 raise UnknownSelector(selector)
             return pool
-        t = self._targets.get(selector)
+        t = self._resolve_one(selector)
         if not t:
             raise UnknownSelector(selector)
         return [t]
-    
+
+    def _resolve_one(self, selector: str) -> Target | None:
+        t = self._targets.get(selector)
+        if t is not None:
+            return t
+        matches = self._names_ci.get(selector.casefold(), [])
+        # Неоднозначный регистр (foo/Foo) не угадываем.
+        if len(matches) == 1:
+            return self._targets[matches[0]]
+        return None
+
     def lookup(self, name: str) -> Target | None:
-        return self._targets.get(name)    
+        return self._resolve_one(name)
 
 
 def parse_raw(raw: str) -> tuple[str, str]:
@@ -304,11 +334,18 @@ def _parse_routeros(command: str) -> tuple[str | None, str | None, str, list[str
     if body is not None:
         try:
             parsed = json.loads(body)
+        except RecursionError:
+            # Очень глубокая вложенность: json.loads упирается в лимит
+            # рекурсии. Тело уже находится в одинарных кавычках и будет
+            # экранировано rewrite(), поэтому не роняем запрос и не
+            # нормализуем JSON — RouterOS сам ответит на такое тело.
+            parsed = None
         except ValueError as e:
             raise ConfigError(
                 f"routeros: тело -d/--data-raw должно быть валидным JSON: {e}"
             ) from e
-        body = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+        if parsed is not None:
+            body = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
         if method is None:
             method = "POST"
     return method, body, path, headers
@@ -384,9 +421,7 @@ def rewrite(target: Target, command: str) -> str:
         url = (f"{target.protocol}://{target.host}/rest"
                f"{_encode_routeros_path(path)}")
 
-        # Локальные RouterOS-цели не должны идти через корпоративный
-        # HTTP-прокси: иначе возможны обрывы и утечка Authorization прокси.
-        parts = ["curl", "-sk", "--noproxy", "'*'"]
+        parts = ["curl", "-sk"]
         if target.password_alias:
             auth = target.user + ":{{" + target.password_alias + "}}"
             parts += ["-u", _ps_quote(auth)]

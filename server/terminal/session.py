@@ -36,6 +36,7 @@ class TerminalSession:
         self._alive = True
         self._lock = threading.Lock()
         self._ready_scan_pos = 0
+        self._ready_buf = ""
         self._thread = threading.Thread(target=self._reader, daemon=True, name="conpty-reader")
         self._thread.start()
 
@@ -58,10 +59,15 @@ class TerminalSession:
                     self.raw.feed(data)
                     self.view.feed(data)
                 if not self.ready.is_set():
-                    tail = self.capture.since(self._ready_scan_pos)
+                    tail = self._ready_buf + self.capture.since(
+                        self._ready_scan_pos)
                     self._ready_scan_pos = len(self.capture)
                     if READY_MARKER in tail:
                         self.ready.set()
+                    else:
+                        # маркер может быть разрезан границей чанков —
+                        # храним хвост длиной len(marker)-1
+                        self._ready_buf = tail[-(len(READY_MARKER) - 1):]
         except Exception as e:
             print(f"[bridge] READER УПАЛ: {e!r}")
             import traceback
