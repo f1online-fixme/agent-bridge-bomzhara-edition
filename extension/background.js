@@ -15,8 +15,16 @@ async function bootToken() {
 }
 
 async function refreshToken() {
-  try { await chrome.storage.local.remove("bridge_token"); } catch {}
-  return bootToken();
+  // Сначала пробуем получить новый токен и не удаляем старый до успеха:
+  // 403 мог вернуть /ext/* из-за проверки ID расширения, а не из-за токена.
+  const fresh = await bootToken();
+  if (fresh) return fresh;
+  try {
+    const { bridge_token } = await chrome.storage.local.get("bridge_token");
+    return bridge_token || "";
+  } catch {
+    return "";
+  }
 }
 
 async function ensureToken() {
@@ -32,7 +40,13 @@ async function authFetch(path, init = {}) {
   let token = await ensureToken();
   const request = (tk) => fetch(BRIDGE + path, {
     ...init,
-    headers: { ...(init.headers || {}), "X-Bridge-Token": tk },
+    headers: {
+      ...(init.headers || {}),
+      "X-Bridge-Token": tk,
+      // Service worker может не прислать Origin, а /ext/* требует
+      // подтверждение ID расширения.
+      "X-Bridge-Extension-Id": chrome.runtime.id,
+    },
   });
   let r = await request(token);
   if (r.status === 403) {

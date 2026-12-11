@@ -5,7 +5,12 @@ server:
 auth:
   header: X-Bridge-Token
   token: null                # не задано — сгенерируется и сохранится в config/token.secret
-  extension_id: acdmidelodaanidigmmonfljekcjibmc
+  # ID расширения Chrome: строка или список. Chrome вычисляет ID
+  # распакованного расширения от пути к папке, поэтому при переносе
+  # проекта он меняется — можно держать старый и новый одновременно.
+  extension_id:
+    - hbbmmgjihcejghmceagkdbdmfnaaaoie   # текущая папка extension/
+    - acdmidelodaanidigmmonfljekcjibmc   # прежняя папка (совместимость)
 
 terminal:
   shell: auto               # auto → pwsh, fallback powershell

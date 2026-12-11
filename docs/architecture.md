@@ -215,7 +215,7 @@ scope `files` не задан; запись файлов идёт отдельн
     код-блоков (content-гард + decorative-валидатор + контракт).
 11. **`/api/boot`:** same-origin (`Origin`, либо `Sec-Fetch-Site:
     same-origin`/`Referer` для GET без `Origin`) или расширение с точным
-    `Origin`/`X-Bridge-Extension-Id`.
+    `Origin`/`X-Bridge-Extension-Id` из allowlist (строка или список ID).
 12. **Автономные циклы FULL** — без `alert/confirm/prompt` в content.
 13. **Оператор** — единственный арбитр остановки (STOP/пины).
 14. **WinRM:** `New-PSSession -Credential` — пароль не попадает в список
@@ -237,7 +237,8 @@ scope `files` не задан; запись файлов идёт отдельн
 ### 4.6 Строгая логика решения (по пунктам)
 
 1. **Транспорт и auth.** `/api/*` требует `X-Bridge-Token`; `/ext/*` —
-   токен и `Origin: chrome-extension://<id>`; `/api/boot` — same-origin
+   токен и `Origin: chrome-extension://<id>` либо `X-Bridge-Extension-Id`
+   (ID из allowlist — строка или список); `/api/boot` — same-origin
    или расширение. Неверный токен/origin → 403.
 2. **Kill-switch.** Если `ctx.paused` — новые команды не запускаются:
    `/api/exec`, `/api/type`, `/api/edit`, `/api/approve`, `/api/bypass/on`,

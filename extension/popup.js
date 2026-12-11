@@ -129,9 +129,9 @@ async function checkServer() {
     let r = await health(token);
 
     // Токен устарел (например, сервер пересоздал token.secret):
-    // сбрасываем сохранённый и забираем актуальный из /api/boot.
+    // забираем актуальный из /api/boot. Старый токен не удаляем до успеха:
+    // 403 может быть вызван проверкой ID расширения, а не самим токеном.
     if (r.status === 403) {
-      try { await chrome.storage.local.remove("bridge_token"); } catch {}
       token = await bootToken();
       if (token) r = await health(token);
     }

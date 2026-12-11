@@ -634,18 +634,35 @@ def ext_adapters(_: None = Depends(require_token)):
     try: return json.loads(path.read_text(encoding="utf-8"))
     except Exception as e: return {"error": str(e)}
 
+def _extension_ids() -> set[str]:
+    """Разрешённые ID расширения: строка или список из config/auth.
+
+    Chrome вычисляет ID распакованного расширения от пути к папке, поэтому
+    при переносе проекта ID меняется. Список позволяет держать старый и
+    новый ID одновременно, не ослабляя allowlist до «любого расширения».
+    """
+    auth = (ctx.cfg or {}).get("auth") or {}
+    raw = auth.get("extension_ids")
+    if raw is None:
+        raw = auth.get("extension_id")
+    if isinstance(raw, str):
+        raw = [raw]
+    return {str(x).strip() for x in (raw or []) if str(x).strip()}
+
+
 def _require_extension(request: Request) -> None:
     """Проверить, что запрос пришёл от настроенного расширения Chrome.
 
     Без extension_id /ext/* закрыт (fail-closed): иначе любое стороннее
     расширение могло бы исполнять команды.
     """
-    ext_id = ((ctx.cfg or {}).get("auth") or {}).get("extension_id")
+    ext_ids = _extension_ids()
     origin = request.headers.get("origin", "")
     provided = request.headers.get("x-bridge-extension-id", "")
-    if not ext_id:
+    if not ext_ids:
         raise HTTPException(403, "extension_id не настроен — /ext/* закрыт")
-    if origin != f"chrome-extension://{ext_id}" and provided != ext_id:
+    allowed_origins = {f"chrome-extension://{eid}" for eid in ext_ids}
+    if origin not in allowed_origins and provided not in ext_ids:
         raise HTTPException(403, f"bad origin: {origin or 'none'}")
 
 
@@ -768,19 +785,19 @@ def api_boot(request: Request):
             or referer.startswith(self_origin + "/")
         )
 
-    ext_id = ctx.cfg["auth"].get("extension_id")
+    ext_ids = _extension_ids()
     # Service worker расширения на Chrome может не отправлять Origin/Referer
     # (Sec-Fetch-Site: none), поэтому расширение явно присылает свой ID.
     # Веб-страница такой заголовок добавить не может: на кросс-доменный
     # запрос уйдёт preflight, который CORS-middleware отклонит.
     ext_header = request.headers.get("x-bridge-extension-id", "")
-    from_extension = bool(ext_id) and (
-        origin == f"chrome-extension://{ext_id}" or ext_header == ext_id
-    )
+    allowed_origins = {f"chrome-extension://{eid}" for eid in ext_ids}
+    from_extension = origin in allowed_origins or ext_header in ext_ids
     if not (same_origin or from_extension):
         print(
             f"[boot] 403 origin={origin!r} referer={referer!r} "
-            f"sec-fetch-site={fetch_site!r} ext-id={ext_header!r} host={host!r}",
+            f"sec-fetch-site={fetch_site!r} ext-id={ext_header!r} "
+            f"allowed-ext-ids={sorted(ext_ids)!r} host={host!r}",
             flush=True,
         )
         raise HTTPException(403, "boot: origin not allowed")
