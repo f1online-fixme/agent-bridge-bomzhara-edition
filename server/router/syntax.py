@@ -115,8 +115,37 @@ def split_segments(command: str) -> list[str]:
     return parts
 
 
+_NULL_TARGETS = {"/dev/null", "nul", "$null"}
+
+
+def _redirect_target(command: str, start: int) -> str:
+    """Имя файла/устройства сразу после '>' (с учётом кавычек и пробелов)."""
+    n = len(command)
+    i = start
+    while i < n and command[i] in " \t":
+        i += 1
+    quote = ""
+    if i < n and command[i] in "'\"":
+        quote = command[i]
+        i += 1
+    begin = i
+    while i < n:
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                break
+        elif ch.isspace() or ch in "|;&)":
+            break
+        i += 1
+    return command[begin:i]
+
+
 def has_unquoted_redirect(command: str) -> bool:
-    """'>' вне кавычек, кроме чистого fd-дублирования (2>&1, >&2)."""
+    """'>' вне кавычек, кроме fd-дублирования и записи в null-устройство.
+
+    `2>/dev/null` и `2>NUL` не считаются записью: это штатное подавление
+    вывода, а не изменение файлов.
+    """
     active = active_mask(command)
     n = len(command)
     for i, ch in enumerate(command):
@@ -127,6 +156,9 @@ def has_unquoted_redirect(command: str) -> bool:
             nn = command[i + 2] if i + 2 < n else ""
             if nn.isdigit():
                 continue
+        target_start = i + 2 if nxt in ("&", ">") else i + 1
+        if _redirect_target(command, target_start).lower() in _NULL_TARGETS:
+            continue
         return True
     return False
 

@@ -31,10 +31,22 @@ _DASHES = str.maketrans({
 })
 
 # Чтение этих файлов не может быть auto, даже если команда выглядит
-# read-only: в них токены и пароли.
+# read-only: в них токены и пароли. Ключи/базы ищутся по имени файла,
+# поэтому `echo shadow` сам по себе не срабатывает — только путь.
 _SENSITIVE_PATH_RE = re.compile(
-    r"(?:^|[\s'\"\\/])(?:secrets\.yaml|token\.secret|\.env)\b"
-    r"|\.ssh[\\/]id_rsa\b",
+    r"(?:^|[\s'\"\\/=])(?:secrets?\.ya?ml|token\.secret|"
+    r"\.env(?:\.[\w-]+)?|\.netrc|\.git-credentials|\.pgpass|"
+    r"x-ui\.db|wg\d*\.conf|\.bash_history)(?![\w-])"
+    r"|\bid_(?:rsa|dsa|ecdsa|ed25519)\b(?!\.pub)"
+    r"|\.(?:pem|pfx|p12|kdbx|ppk|key)\b"
+    r"|[\\/]\.(?:ssh|aws|kube|gnupg|docker)[\\/]"
+    r"|(?:^|[\s'\"\\/])etc[\\/](?:shadow|gshadow|master\.passwd)\b"
+    r"|(?:^|[\s'\"\\/])etc[\\/](?:wireguard|x-ui)[\\/]"
+    r"|(?:^|[\s'\"\\/])etc[\\/]ssh[\\/]ssh_host_"
+    r"|/proc/[^\s/]+/environ"
+    r"|(?:^|[\s'\"\\/])(?:config|secrets?|\.ssh|\.aws)[\\/]\*"
+    r"|(?:^|[\s'\"\\/])config[\\/][^\s|;&]*[*?]"
+    r"|(?:^|[\s'\"\\/])(?:token|secret|tok|\.env|id_)[\w.-]*\*",
     re.I,
 )
 
@@ -44,6 +56,23 @@ _PIPE_SHELL_RE = re.compile(
     r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b",
     re.I,
 )
+
+# PowerShell: Get-ChildItem config | Get-Content читает содержимое файлов,
+# хотя путь к секрету остался в первом сегменте. Для powershell/winrm
+# учитываем алиасы (gci/ls/dir, gc/cat/type), для ssh — только cmdlet'ы.
+_PIPE_READ_PS_RE = re.compile(
+    r"\b(?:Get-ChildItem|gci|ls|dir)\b[^|;&]*\|"
+    r"(?:[^|;&]*\|)*\s*(?:Get-Content|gc|cat|type)\b",
+    re.I,
+)
+_PIPE_READ_RE = re.compile(
+    r"\bGet-ChildItem\b[^|;&]*\|(?:[^|;&]*\|)*\s*Get-Content\b",
+    re.I,
+)
+
+# ForEach-Object с «голым» именем члена (Delete, Kill) вызывает метод
+# без scriptblock; даже если сегмент начинается с ForEach-, это не чтение.
+_FOREACH_RE = re.compile(r"^(?:ForEach-Object|ForEach)\b|^%", re.I)
 
 # ранжирование tier'ов ДЛЯ составной команды: при разбиении по сегментам
 # берём самый строгий tier среди всех сегментов. read_only — единственный
@@ -110,22 +139,27 @@ DEFAULT_SYSTEM = [
     r"\bcrontab\s+(?:-r\b|-e\b)",
     r"\biptables\b[^|;&]*\s(?:-F|--flush|-X|--delete-chain)\b",
     r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b",
-    r"\bjournalctl\b[^|;&]*\s--rotate\b",
+    r"\bjournalctl\b[^|;&]*\s--(?:rotate|vacuum-\w+|flush|sync|"
+    r"relinquish-var|smart-relinquish-var)\b",
+    # ss -K убивает сокеты; -K чувствителен к регистру (в отличие от -k).
+    r"^\s*ss\b[^|;&]*\s(?:-[a-zA-Z]*(?-i:K)\b|--kill\b)",
+    # hostname -F/--file меняет имя из файла; -f (FQDN) остаётся чтением.
+    r"^\s*hostname\s+(?:-(?-i:F)\b|--file\b|-b\b|--boot\b)",
     r"\b(?:Restart|Stop)-Computer\b",
 ]
 
 DEFAULT_READ_ONLY = [
-    r"^(Get-|Test-|Measure-|Select-|Sort-|Where-|ForEach-|ConvertTo-|ConvertFrom-|Out-String|Compare-Object)\b",
+    r"^(Get-|Test-|Measure-|Select-|Sort-|Where-|ConvertTo-|ConvertFrom-|Out-String|Compare-Object)\b",
     r"^(ls|dir|cat|head|tail|df|du|free|ps\b|id|whoami|uname|hostname|uptime|pwd|date|which|type|wc|stat|file|lsblk)\b",
     r"^(ufw\s+status|systemctl\s+(status|is-active|is-enabled|list-)|journalctl\s+[^|;&]*-\w*\s)",
     r"^(docker\s+(ps|images|inspect|version|info)|ip\s+(addr|route|link)\s+show|ss\s|netstat)",
-    r"^git\s+(status|log|show)\b",
+    r"^git\s+(?:status|log|show)\b(?![^|;&]*--output\b)",
     r"^git\s+diff\b(?![^|;&]*--output\b)",
     r"^git\s+branch(?:\s+(?:-a|-r|-v|-vv|--list|--show-current))?\s*$",
     r"^(ping|tracepath|traceroute|dig|nslookup|host)\b",
     r"^(Test-NetConnection|Test-Connection|Resolve-DnsName|Get-NetTCPConnection|Get-NetAdapter)\b",
     r"^(echo|printf|Write-(Output|Host|Information))\b",
-    r"^find\b(?!.*\s-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b)",
+    r"^find\b(?!.*\s-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)\b)",
     # Форматтеры только печатают уже полученные объекты.
     r"^(?:Format-(?:Table|List|Wide|Custom|Hex)|Out-Host|Out-Default)\b",
     r"^(?:grep|egrep|fgrep)\b",
@@ -157,6 +191,10 @@ class PolicyEngine:
             return "destructive", "pattern:destructive"
         if any(rx.search(segment) for rx in self.rx_system):
             return "system", "pattern:system"
+        # ForEach-Object/ForEach/% исполняет переданный член или scriptblock;
+        # даже «безобидный» конвейер с ним не может быть auto.
+        if _FOREACH_RE.match(segment):
+            return "reversible", "guard:shell_syntax"
         if any(rx.search(segment) for rx in self.rx_read_only):
             # read-only-паттерны заякорены на начало сегмента и не видят
             # подвыражения/scriptblock/скобочные аргументы внутри. Такие
@@ -211,14 +249,22 @@ class PolicyEngine:
             tier, rule = "system", "guard:pipe_shell"
 
         dec = self._decide(target, tier, rule)
+        pipe_read = bool(
+            (_PIPE_READ_PS_RE if target.type in ("powershell", "winrm")
+             else _PIPE_READ_RE).search(command)
+        )
+        reasons = []
         if any(_SENSITIVE_PATH_RE.search(s.translate(_DASHES))
                for s in segments):
-            if dec.tier == "read_only":
-                dec = Decision("reversible", "confirm_id",
-                               dec.rule + "+hardgate:sensitive_path")
-            else:
-                dec = Decision(dec.tier, "confirm_id",
-                               dec.rule + "+hardgate:sensitive_path")
+            reasons.append("sensitive_path")
+        if pipe_read:
+            reasons.append("sensitive_pipe")
+        if reasons:
+            dec = Decision(
+                "reversible" if dec.tier == "read_only" else dec.tier,
+                "confirm_id",
+                dec.rule + "+hardgate:" + "+".join(reasons),
+            )
         return dec
 
 class SessionStats:

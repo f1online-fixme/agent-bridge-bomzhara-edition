@@ -48,6 +48,8 @@ def reload_config():
     """v0.6.0: динамическая перезагрузка hosts/secrets/policies."""
     try:
         vault = SecretVault(ROOT / "config" / "secrets.yaml")
+        token = ((getattr(ctx, "cfg", None) or {}).get("auth") or {}).get("token")
+        vault.add_mask_only("bridge_token", token)
         policies = load_yaml(ROOT / "config" / "policies.yaml")
         policy = PolicyEngine(policies)
         registry = TargetRegistry(ROOT / "config" / "hosts.yaml")
@@ -187,6 +189,9 @@ async def lifespan(app: FastAPI):
     ctx.all_queue = AllQueue()
 
     cfg["auth"]["token"] = resolve_token(cfg)
+    # Токен из app.yaml не лежит в token.secret — добавляем его в mask-only,
+    # чтобы он не утекал в журнал/подсказки, но не стал резолвимым алиасом.
+    vault.add_mask_only("bridge_token", cfg["auth"]["token"])
 
     pid_path = Path(cfg["paths"]["log_dir"]) / "bridge.pid"
     pid_path.parent.mkdir(parents=True, exist_ok=True)

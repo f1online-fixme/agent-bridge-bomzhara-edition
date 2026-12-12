@@ -180,6 +180,8 @@ scope `files` не задан; запись файлов идёт отдельн
 
 Команда разбивается по `;`, `|`, `||`, `&`, `&&` **вне кавычек**.
 Классифицируется каждый сегмент; итоговый tier — строжайший.
+`ForEach-Object`/`ForEach`/`%` исполняет переданный член или scriptblock,
+поэтому такой сегмент никогда не `auto` (`guard:shell_syntax`).
 
 Исключения: `&1`, `&2`, `&>` — часть redirect, а не разделитель команд.
 Одиночный `&` — оператор фона в POSIX-шеллах, поэтому считается
@@ -187,8 +189,13 @@ scope `files` не задан; запись файлов идёт отдельн
 
 ### 4.4 Защёлки и issues pipeline
 
-- `>` вне кавычек (кроме `2>&1`, `>&2`) поднимает `read_only` до
-  `reversible`; `2> file`, `&> file` — тоже запись.
+- `>` вне кавычек (кроме `2>&1`, `>&2` и записи в `/dev/null`, `NUL`,
+  `$null`) поднимает `read_only` до `reversible`; `2> file`, `&> file` —
+  тоже запись.
+- Чтение чувствительных путей (`id_ed25519`, `/etc/shadow`, `.aws/credentials`,
+  WireGuard, `x-ui.db`, `/proc/*/environ`, wildcard по `config/`) и
+  PowerShell-конвейер `Get-ChildItem … | Get-Content` дают `confirm_id`
+  (`hardgate:sensitive_path` / `sensitive_pipe`).
 - `ssh`/`scp`/`sftp`/`plink` на `@local` дают безусловный `confirm_id`
   (`raw_remote`: обход реестра целей).
 - `@file`-блоки из чата не исполняются: issue `data_block`.
@@ -203,7 +210,8 @@ scope `files` не задан; запись файлов идёт отдельн
 2. **nonce-маркеры** per-command, локальная генерация/печать, маскирование наружу.
 3. **Обёртка v3** — одна строка: очередь ввода съедает многострочные маркеры.
 4. **Секреты:** только `{{alias}}`, resolve при исполнении, mask всюду
-   (все непустые секреты маскируются независимо от длины).
+   (все непустые секреты маскируются независимо от длины). Токен моста —
+   mask-only: скрывается в выводе/журнале, но не резолвится как алиас.
 5. **SSH-rewrite:** команда как данные (одинарные кавычки удваиваются);
    `BatchMode=yes`, `-T`, `ServerAliveInterval` против висяков.
 6. **WSL:** `wsl --` без пайпов внутри; фильтрация на PS-стороне.
@@ -259,8 +267,9 @@ scope `files` не задан; запись файлов идёт отдельн
    read_only → fallback reversible`. Композит — строжайший сегмент.
 9. **Action.** `target override → scope matrix → confirm_id`; overlay
    `prod` только повышает строгость.
-10. **Защёлки.** `>` вне кавычек поднимает `read_only` до `reversible`;
-    raw `ssh/scp/sftp/plink` на `@local` → `confirm_id`.
+10. **Защёлки.** `>` вне кавычек (кроме null-устройств) поднимает
+    `read_only` до `reversible`; raw `ssh/scp/sftp/plink` на `@local` →
+    `confirm_id`.
 11. **Bypass-гейт.** Если bypass выключен → `False`. Иначе:
     prod-цель → `level == "full" and prod_ok`;
     destructive non-prod → `level == "full"`;
