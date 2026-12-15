@@ -1,10 +1,18 @@
+# --- личные данные (никогда не коммитить) ---
 config/hosts.yaml
 config/secrets.yaml
 config/token.secret
 logs/
+backups/
+
+# --- окружение и артефакты ---
+.coverage
 .venv/
 __pycache__/
+*.pyc
 .pytest_tmp/
 .pytest_cache/
+*.exe
+.env
 .DS_Store
 Thumbs.db

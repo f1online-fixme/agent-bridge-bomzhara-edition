@@ -312,13 +312,17 @@ scope `files` не задан; запись файлов идёт отдельн
 селекторов требуются перезагрузка расширения (`chrome://extensions` ⟳) и
 **F5** на вкладке чата.
 
-| Домен               | lastMsg                                           | Код-блоки                                      | Input                            | Авто-отправка                 |
-| ------------------- | ------------------------------------------------- | ---------------------------------------------- | -------------------------------- | ----------------------------- |
-| `chat.z.ai`         | `.chat-assistant`                                 | `.cm-content .cm-line` + `code:not(.codespan)` | `#chat-input`                    | keydown Enter (Stop→Send)     |
-| `chatgpt.com`       | `[data-message-author-role="assistant"]`          | `.cm-content` / `pre code`                     | `#prompt-textarea`               | кнопка send / insertParagraph |
-| `chat.qwen.ai`      | `.qwen-chat-message-assistant`                    | `.monaco-editor .view-line` + NBSP-норм.       | `textarea[class*=message-input]` | keydown Enter                 |
-| `gemini.google.com` | `model-response, response-container`              | `[data-test-id="code-content"]` / `code-block` | `.ql-editor`                     | keydown Enter                 |
-| `chat.deepseek.com` | `.ds-markdown.ds-assistant-message-main-cont ent` | `pre`                                          | `textarea#chat-input`            | keydown Enter                 |
+| Домен               | lastMsg                                       | Код-блоки                                 | Input                            | Авто-отправка            |
+| ------------------- | --------------------------------------------- | ----------------------------------------- | -------------------------------- | ------------------------ |
+| `chat.z.ai`         | `.chat-assistant`                             | `.cm-content .cm-line` +                  | `#chat-input`                    | keydown Enter            |
+|                     |                                               | `code:not(.codespan)`                     |                                  | (Stop→Send)              |
+| `chatgpt.com`       | `[data-message-author-role="assistant"]`      | `.cm-content` / `pre code`                | `#prompt-textarea`               | кнопка send /            |
+|                     |                                               |                                           |                                  | insertParagraph          |
+| `chat.qwen.ai`      | `.qwen-chat-message-assistant`                | `.monaco-editor .view-line` + NBSP-норм.  | `textarea[class*=message-input]` | keydown Enter            |
+| `gemini.google.com` | `model-response, response-container`          | `[data-test-id="code-content"]` /         | `.ql-editor`                     | keydown Enter            |
+|                     |                                               | `code-block`                              |                                  |                          |
+| `chat.deepseek.com` | `.ds-markdown.ds-assistant-message-main-cont  | `pre`                                     | `textarea#chat-input`            | keydown Enter            |
+|                     | ent`                                          |                                           |                                  |                          |
 
 **Правила извлечения:**
 - команда начинается с `@цель+пробел`; гард от `@name(...)` (декораторы);
@@ -583,15 +587,16 @@ Per-command `New-PSSession` + `Invoke-Command -Session`.
 [ -X METHOD ] [ -H '...' ] [ -d|--data-raw '<json>' ] /rest-path[?query]
 ```
 
-| Элемент   | Правило                                                                                                                                                            |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-X`      | `GET` , `POST` , `PATCH` , `PUT` , `DELETE` ; только один раз                                                                                                      |
-| Путь      | начинается с `/` (префикс добавляется автоматически); допустимы `\w . ~ / * : @ ! % + , -` ; query — `\w . ~ / * : @ ! & = % ? + , -` ; путь/query percent-encoded |
-| Тело      | только в одинарных кавычках; валидный JSON; нормализуется в compact; если тело есть, а `-X` нет — `POST`                                                           |
-| `-H`      | только `Content-Type` /`Accept: application/json` (опционально `charset=utf-8` ); значение в кавычках                                                              |
-| Кавычки   | одинарные — данные; двойные допустимы только для `-H` , внутри двойных запрещены `$` и backtick                                                                    |
-| Запрещено | `;` , `$` , backtick, кавычки, пробелы, `\|` , `>` , `<` , `(` , `)` , `{` , `}` , `#` , `\` , лишние флаги/токены, multiline                                      |
-| Ошибка    | `ConfigError` → issue `target_syntax` ; команда не исполняется                                                                                                     |
+| Элемент   | Правило                                                                                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-X`      | `GET` , `POST` , `PATCH` , `PUT` , `DELETE` ; только один раз                                                                                                     |
+| Путь      | начинается с `/` (префикс добавляется автоматически); допустимы `\w . ~ / * : @ ! % + , -` ; query — `\w . ~ / * : @ ! & = % ? + , -` ; путь/query                |
+|           | percent-encoded                                                                                                                                                   |
+| Тело      | только в одинарных кавычках; валидный JSON; нормализуется в compact; если тело есть, а `-X` нет — `POST`                                                          |
+| `-H`      | только `Content-Type` /`Accept: application/json` (опционально `charset=utf-8` ); значение в кавычках                                                             |
+| Кавычки   | одинарные — данные; двойные допустимы только для `-H` , внутри двойных запрещены `$` и backtick                                                                   |
+| Запрещено | `;` , `$` , backtick, кавычки, пробелы, `\|` , `>` , `<` , `(` , `)` , `{` , `}` , `#` , `\` , лишние флаги/токены, multiline                                     |
+| Ошибка    | `ConfigError` → issue `target_syntax` ; команда не исполняется                                                                                                    |
 
 Примеры:
 
@@ -717,19 +722,19 @@ MSI-шим. PSReadLine выключать. ConPTY Enter=CR.
 
 Каждая запись получает ISO-UTC `ts` от `Journal.append`. Основные события:
 
-| Категория  | События                                                                                | Ключевые поля                                                                         |
-| ---------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Исполнение | `exec_start` , `exec_end` , `needs_input` , `watch_cancelled` , `interrupted_empty` ,  | `exec_id` , `command` (masked), `state` , `exit_code` , `output_tail` , `kind` ,      |
-|            | `kill_children`                                                                        | `line`                                                                                |
-| Маршрут    | `route`                                                                                | `exec_id` , `raw` , `target` , `tier` , `action` , `rule` , `approved`                |
-| Карточки   | `approval_created` , `approval_edited` , `approval_approved` , `approval_rejected` ,   | `approval_id` , `raw` , `target` /`targets`, `tier` , `action` , `source` , `adapter` |
-|            | `approve_miss` , `approve_busy`                                                        | , `bypass_soft` , `edited` , `became_auto`                                            |
-| Файлы      | `file_written`                                                                         | `approval_id` , `path` , `backup` , `bytes`                                           |
-| Ext-канал  | `ext_command`                                                                          | `adapter` , `raw` , `msg_hash` , `url` , `target` , `tier` , `action` , `executed` ,  |
-|            |                                                                                        | `bypass` , `rejected`                                                                 |
-| Jobs       | `jobs_miss` , `jobs_status` , `jobs_wait` , `jobs_wait_terminal_already` ,             | `op` , `exec_id` , `adapter` , `state` , `waited`                                     |
-|            | `jobs_reject_not_current` , `jobs_type` , `jobs_kill`                                  |                                                                                       |
-| Управление | `kill` , `resume` , `bypass_on` , `bypass_off`                                         | `interrupted` , `cleared` , `level` , `prod_ok`                                       |
+| Категория  | События                                                                         | Ключевые поля                                                                  |
+| ---------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Исполнение | `exec_start` , `exec_end` , `needs_input` , `watch_cancelled` ,                 | `exec_id` , `command` (masked), `state` , `exit_code` , `output_tail` , `kind` |
+|            | `interrupted_empty` , `kill_children`                                           | , `line`                                                                       |
+| Маршрут    | `route`                                                                         | `exec_id` , `raw` , `target` , `tier` , `action` , `rule` , `approved`         |
+| Карточки   | `approval_created` , `approval_edited` , `approval_approved` ,                  | `approval_id` , `raw` , `target` /`targets`, `tier` , `action` , `source` ,    |
+|            | `approval_rejected` , `approve_miss` , `approve_busy`                           | `adapter` , `bypass_soft` , `edited` , `became_auto`                           |
+| Файлы      | `file_written`                                                                  | `approval_id` , `path` , `backup` , `bytes`                                    |
+| Ext-канал  | `ext_command`                                                                   | `adapter` , `raw` , `msg_hash` , `url` , `target` , `tier` , `action` ,        |
+|            |                                                                                 | `executed` , `bypass` , `rejected`                                             |
+| Jobs       | `jobs_miss` , `jobs_status` , `jobs_wait` , `jobs_wait_terminal_already` ,      | `op` , `exec_id` , `adapter` , `state` , `waited`                              |
+|            | `jobs_reject_not_current` , `jobs_type` , `jobs_kill`                           |                                                                                |
+| Управление | `kill` , `resume` , `bypass_on` , `bypass_off`                                  | `interrupted` , `cleared` , `level` , `prod_ok`                                |
 
 ### 12.2 `logs/history.jsonl` — история для панели
 
@@ -755,14 +760,16 @@ MSI-шим. PSReadLine выключать. ConPTY Enter=CR.
 
 In-memory, capacity 10000. Основные `kind`:
 
-| `kind`                     | Когда                                   | Полезная нагрузка                                                                                          |
-| -------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `exec_done`                | команда завершилась / опубликован финал | `source` , `adapter` , `exec_id` , `raw` , `target` , `state` , `exit_code` , `output_tail` , `reply_text` |
-| `all_done`                 | завершилась серия `@all`                | `results` по целям                                                                                         |
-| `file_done`                | файл записан                            | `path` , `backup` , `bytes` , `sha256`                                                                     |
-| `rejected`                 | карточка отклонена                      | `approval_id` , `raw` , `adapter`                                                                          |
-| `killed`                   | сработал STOP                           | `interrupted` , `cleared`                                                                                  |
-| `bypass_on` / `bypass_off` | смена bypass                            | `level` , `prod_ok` (только `bypass_on` )                                                                  |
+| `kind`                    | Когда                                  | Полезная нагрузка                                                                                        |
+| ------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `exec_done`               | команда завершилась / опубликован      | `source` , `adapter` , `exec_id` , `raw` , `target` , `state` , `exit_code` , `output_tail` ,            |
+|                           | финал                                  | `reply_text`                                                                                             |
+| `all_done`                | завершилась серия `@all`               | `results` по целям                                                                                       |
+| `file_done`               | файл записан                           | `path` , `backup` , `bytes` , `sha256`                                                                   |
+| `rejected`                | карточка отклонена                     | `approval_id` , `raw` , `adapter`                                                                        |
+| `killed`                  | сработал STOP                          | `interrupted` , `cleared`                                                                                |
+| `bypass_on` /             | смена bypass                           | `level` , `prod_ok` (только `bypass_on` )                                                                |
+| `bypass_off`              |                                        |                                                                                                          |
 
 Набор полей `exec_done` зависит от источника: `approve`/`ext` передают
 `target`, публикация из `jobs` — только `exec_id`, `raw`, `state`,
