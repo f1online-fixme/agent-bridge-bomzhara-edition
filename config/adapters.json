@@ -64,6 +64,8 @@
     "name": "deepseek",
     "last_msg": [".ds-markdown.ds-assistant-message-main-content"],
     "blocks": [{ "selector": "pre", "type": "text" }],
+    "generating": ["div[aria-label=\"Stop\"]"],
+    "done": ["div[role=\"button\"] svg path[d^=\"M8.3125 0.980206\"]"],
     "input": ["textarea#chat-input", "textarea"],
     "send": ["enter"]
   }

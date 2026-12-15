@@ -15,7 +15,8 @@ from fastapi.testclient import TestClient
 
 from server import runtime
 from server.main import app
-from server.router.policy import PolicyEngine, _hardgate_reason
+from server.router import syntax
+from server.router.policy import PolicyEngine
 from server.router.secrets import SecretVault
 from server.router.targets import Target, TargetRegistry
 from server.router.pipeline import Pipeline
@@ -33,29 +34,79 @@ LOCAL = Target("local", "powershell", "windows-local")
 DEV = Target("vps2", "ssh", "vps", tags=("dev",))
 
 
-# =========================================================== policy hard-gate
+# ================================================== policy: синтаксические guard-ы
 
-@pytest.mark.parametrize("command,gate", [
+# Конструкции, которые исполняют код «внутри» сегмента, не должны давать auto:
+# guard:shell_syntax (подстановки, scriptblock, скобки) либо default-deny.
+@pytest.mark.parametrize("command,rule", [
     (r"Get-Date | ForEach-Object { Remove-Item C:\data\important.txt }",
-     "scriptblock"),
-    (r"Get-Date $(Remove-Item C:\x)", "subexpression"),
-    ("Get-Date `Remove-Item C:\\x`", "backtick"),
-    (r'Get-Date \"x\" ; Remove-Item C:\x', "escaped_quote"),
-    (r"echo it\'s ; touch /tmp/pwned", "escaped_quote"),
-    (r"Invoke-Expression 'Remove-Item C:\x'", "invoke_expression"),
-    ('Write-Output "value $(Get-Date)"', "subexpression"),
+     "guard:shell_syntax"),
+    (r"Get-Date $(Remove-Item C:\x)", "guard:shell_syntax"),
+    ("Get-Date `Remove-Item C:\\x`", "guard:shell_syntax"),
+    ('Write-Output "value $(Get-Date)"', "guard:shell_syntax"),
+    (r"Invoke-Expression 'Remove-Item C:\x'", "fallback:default-deny"),
 ])
-def test_hardgate_forces_confirm_id(command, gate):
-    assert _hardgate_reason(command) == gate
+def test_syntax_guard_blocks_auto(command, rule):
     d = PolicyEngine().classify(LOCAL, command)
     assert d.action == "confirm_id"
-    assert d.tier != "read_only"
-    assert f"hardgate:{gate}" in d.rule
+    assert d.tier == "reversible"
+    assert rule in d.rule
 
 
-def test_hardgate_does_not_touch_literal_single_quotes():
+# Экранированные кавычки не открывают строку, поэтому ; после них — настоящий
+# разделитель: опасный сегмент классифицируется отдельно (composite).
+@pytest.mark.parametrize("command", [
+    r'Get-Date \"x\" ; Remove-Item C:\x',
+    r"echo it\'s ; touch /tmp/pwned",
+])
+def test_escaped_quotes_do_not_hide_separator(command):
+    d = PolicyEngine().classify(LOCAL, command)
+    assert d.tier == "reversible"
+    assert d.action == "confirm_id"
+    assert d.rule.endswith(":composite")
+    d = PolicyEngine().classify(DEV, command)
+    assert d.action != "auto"
+
+
+@pytest.mark.parametrize("command,expected", [
+    (r"Get-Date $(Remove-Item C:\x)", True),
+    ('echo "x $(whoami)"', True),
+    ("echo 'x $(whoami)'", False),          # одинарные кавычки — литерал
+    ("echo `whoami`", True),
+    ("echo 'a `b` c'", False),
+    ("echo hi", False),
+])
+def test_syntax_command_substitution(command, expected):
+    assert syntax.has_command_substitution(command) is expected
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("Get-Process | Where-Object { $_.CPU -gt 1 }", True),
+    ("Write-Output 'literal {x}'", False),
+    ("echo hi", False),
+])
+def test_syntax_unquoted_brace(command, expected):
+    assert syntax.has_unquoted_brace(command) is expected
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("echo hi > f", True),
+    ("echo hi 2>&1", False),
+    ("echo '>' hi", False),
+    ('echo ">" hi', False),
+    ("echo hi &> f", True),
+])
+def test_syntax_unquoted_redirect(command, expected):
+    assert syntax.has_unquoted_redirect(command) is expected
+
+
+def test_syntax_split_segments_respects_quotes():
+    assert [s.strip() for s in syntax.split_segments("ls; echo 'a;b' | wc")] == \
+        ["ls", "echo 'a;b'", "wc"]
+
+
+def test_literal_single_quotes_stay_auto():
     command = "Write-Output 'literal $(not executed) {x}'"
-    assert _hardgate_reason(command) is None
     d = PolicyEngine().classify(LOCAL, command)
     assert (d.tier, d.action) == ("read_only", "auto")
 

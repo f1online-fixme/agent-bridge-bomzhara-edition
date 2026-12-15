@@ -307,7 +307,7 @@ scope `files` не задан; запись файлов идёт отдельн
 
 ## 5. Адаптеры LLM-чатов (5 каналов)
 
-`content.js` (v18.4): таблица `ADAPTERS` по `hostname`. Popup-переключатели:
+`content.js` (v18.5): таблица `ADAPTERS` по `hostname`. Popup-переключатели:
 выключенный адаптер — content не активен на своём домене. После правки
 селекторов требуются перезагрузка расширения (`chrome://extensions` ⟳) и
 **F5** на вкладке чата.
@@ -322,7 +322,7 @@ scope `files` не задан; запись файлов идёт отдельн
 | `gemini.google.com` | `model-response, response-container`          | `[data-test-id="code-content"]` /         | `.ql-editor`                     | keydown Enter            |
 |                     |                                               | `code-block`                              |                                  |                          |
 | `chat.deepseek.com` | `.ds-markdown.ds-assistant-message-main-cont  | `pre`                                     | `textarea#chat-input`            | keydown Enter            |
-|                     | ent`                                          |                                           |                                  |                          |
+|                     | ent`                                          |                                           |                                  | (Stop→Send)              |
 
 **Правила извлечения:**
 - команда начинается с `@цель+пробел`; гард от `@name(...)` (декораторы);
@@ -338,6 +338,8 @@ scope `files` не задан; запись файлов идёт отдельн
 - generation-gate: пока в композере видна кнопка Stop
   (`div[aria-label="Stop"]`, fallback
   `button.rounded-full span.size-3.rounded-xs`), команда не отправляется;
+- positive done-gate: для DeepSeek дополнительно требуется видимая стрелка
+  Send; адаптеры без `done`-селекторов считаются готовыми;
 - стабилизация `stableTicks×2` + 2.5 с тишины после смены Stop → Send
   (не отправлять во время стрима и на паузах генерации);
 - push-фильтр: событие с `adapter` доставляется только своему адаптеру.
@@ -660,7 +662,10 @@ send-клик и `insertParagraph` работают.
 send-кнопка в `cdk-overlay-container` — `querySelector` не находит.
 
 **DeepSeek:** assistant-сообщения = `.ds-markdown.ds-assistant-message-main-content`;
-код = `<pre>`.
+код = `<pre>`. Во время генерации — `div[aria-label="Stop"]`; после завершения
+видна стрелка Send (`div[role="button"] svg path[d^="M8.3125 0.980206"]`).
+`done` — положительный признак: пока стрелка не видна, polling и `grabLast`
+ждут. При смене разметки правится только `done` в `config/adapters.json`.
 
 **Chrome/MV3:** SW усыпляется через ~30 с — долгие HTTP-операции
 (`jobs wait`) рвут порт (`Receiving end does not exist`). Фикс —

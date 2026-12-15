@@ -1,7 +1,7 @@
-/* v18.4: Z.ai — снова ждём окончания генерации по кнопке Stop в
-   композере и требуем стабильности блока 2.5 с. Команда больше не
-   уходит обрезанной в середине стрима. */
-console.log("[bridge-ext] content v18.4", location.hostname);
+/* v18.5: Z.ai и DeepSeek — ждём окончания генерации по кнопке Stop и
+   положительному признаку Send в композере, затем требуем стабильности
+   блока 2.5 с. Команда больше не уходит обрезанной в середине стрима. */
+console.log("[bridge-ext] content v18.5", location.hostname);
 
 const DEFAULT_ADAPTERS = {
   "chat.z.ai": {
@@ -56,6 +56,8 @@ const DEFAULT_ADAPTERS = {
     name: "deepseek",
     last_msg: [".ds-markdown.ds-assistant-message-main-content"],
     blocks: [{ selector: "pre", type: "text" }],
+    generating: ["div[aria-label=\"Stop\"]"],
+    done: ["div[role=\"button\"] svg path[d^=\"M8.3125 0.980206\"]"],
     input: ["textarea#chat-input", "textarea"],
     send: ["enter"]
   }
@@ -69,6 +71,14 @@ const ADAPTER_KEY = {
   "chat.qwen.ai": "ad_qwen", "gemini.google.com": "ad_gemini",
   "chat.deepseek.com": "ad_deepseek"
 }[HOST];
+
+function isVisible(el) {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return false;
+  const st = getComputedStyle(el);
+  return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0";
+}
 
 function buildAdapter(cfg) {
   if (!cfg) return null;
@@ -114,6 +124,21 @@ function buildAdapter(cfg) {
         : (cfg.generating ? [cfg.generating] : []);
       for (const sel of sels) {
         try { if (document.querySelector(sel)) return true; } catch {}
+      }
+      return false;
+    },
+    // Положительный признак «ответ дописан» (DeepSeek: видна стрелка Send).
+    // Адаптеры без done-селекторов совместимы: gate всегда открыт.
+    done: () => {
+      const sels = Array.isArray(cfg.done)
+        ? cfg.done
+        : (cfg.done ? [cfg.done] : []);
+      if (!sels.length) return true;
+      for (const sel of sels) {
+        try {
+          const els = [...document.querySelectorAll(sel)];
+          if (els.some((el) => isVisible(el))) return true;
+        } catch {}
       }
       return false;
     },
@@ -346,6 +371,13 @@ else {
         return;
       }
 
+      // Положительный признак завершения: пока его нет (стрелка Send не видна),
+      // не считаем текст стабильным и ничего не отправляем.
+      if (ADAPTER.done && !ADAPTER.done()) {
+        stableTicks = 0; prevText = ""; stableSince = 0;
+        return;
+      }
+
       const msg = ADAPTER.lastMsg();
       if (!msg) return;
       
@@ -431,6 +463,10 @@ else {
         if (busy) { sendResponse({ ok: false, reason: "терминал занят" }); return true; }
         if (ADAPTER.generating && ADAPTER.generating()) {
           sendResponse({ ok: false, reason: "модель ещё генерирует ответ — дождитесь кнопки Send" });
+          return true;
+        }
+        if (ADAPTER.done && !ADAPTER.done()) {
+          sendResponse({ ok: false, reason: "ответ ещё не завершён — дождитесь кнопки Send" });
           return true;
         }
         
