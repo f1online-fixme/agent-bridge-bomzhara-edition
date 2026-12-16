@@ -119,7 +119,7 @@ def approve_env(ctx_env, monkeypatch):
     state = {"state": "DONE", "error": None}
     calls: list[dict] = []
 
-    async def fake_execute(raw, item, approved, wait_seconds=0):
+    async def fake_execute(raw, item, approved, wait_seconds=0, **_kwargs):
         if state["error"] is not None:
             raise state["error"]
         calls.append({"raw": raw, "wait_seconds": wait_seconds})
@@ -290,7 +290,7 @@ def test_ext_exec_running_does_not_publish_exec_done(ctx_env, monkeypatch):
             return SimpleNamespace(items=[_item("auto")], issues=[],
                                    command="Get-Date", raw=raw)
 
-    async def fake_execute(raw, item, approved, wait_seconds=0):
+    async def fake_execute(raw, item, approved, wait_seconds=0, **_kwargs):
         return {"id": "cmd_0123456789", "command": item.rewritten,
                 "state": "RUNNING", "exit_code": None, "prompt_hint": None,
                 "output_tail": "working", "created": 0.0, "finished": None}

@@ -441,7 +441,7 @@ def approve_env(monkeypatch):
     store = ApprovalStore()
     calls: list[dict] = []
 
-    async def fake_execute(raw, item, approved, wait_seconds=0):
+    async def fake_execute(raw, item, approved, wait_seconds=0, **_kwargs):
         calls.append({"raw": raw, "approved": approved,
                       "wait_seconds": wait_seconds})
         return {"id": "cmd_0123456789", "command": item.rewritten,
@@ -559,7 +559,7 @@ def exec_env(tmp_path, monkeypatch):
     monkeypatch.setattr(ctx, "paused", False, raising=False)
     started: list[str] = []
 
-    async def fake_execute(raw, item, approved, wait_seconds=0):
+    async def fake_execute(raw, item, approved, wait_seconds=0, **_kwargs):
         started.append(raw)
         return {"id": "cmd_0123456789", "command": item.rewritten,
                 "state": "DONE", "exit_code": 0, "prompt_hint": None,

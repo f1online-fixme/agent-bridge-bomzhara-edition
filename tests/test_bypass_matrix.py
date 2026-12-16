@@ -98,7 +98,7 @@ def _item(raw: str):
 
 
 def _install_fake_execute(monkeypatch, calls: list[dict]) -> None:
-    async def fake_execute(raw, item, approved, wait_seconds=0):
+    async def fake_execute(raw, item, approved, wait_seconds=0, **_kwargs):
         calls.append({"raw": raw, "target": item.target_name,
                       "tier": item.tier, "approved": approved,
                       "wait_seconds": wait_seconds})

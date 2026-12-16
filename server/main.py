@@ -39,7 +39,8 @@ from server.runtime import (
     FileRequest, FileValidationError, HeartbeatRequest, History, RejectRequest,
     StatsResetRequest, TermResizeRequest, TypeRequest, _create_file_approval, _format_chat_reply,
     _plan_or_422, _raw_of, _short_cmd, atomic_write_text, bypass_allows, ctx, execute,
-    ext_dedup, format_pending_reply, handle_jobs, is_jobs_command, rec_view,
+    ext_dedup, format_pending_reply, handle_jobs, is_jobs_command, on_exec_finish,
+    publish_exec_done_event, rec_view,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -183,9 +184,11 @@ async def lifespan(app: FastAPI):
                             output_mask_fn=vault.mask_output)
     ctx.bus = EventBus()
     ctx.adapters = {}
+    ctx.exec_adapters = {}
+    ctx.exec_done_published = set()
     ctx.bypass = BypassState()
     ctx.history = History(Path(cfg["paths"]["log_dir"]), capacity=500)
-    ctx.runner.on_finish = ctx.history.finish_exec
+    ctx.runner.on_finish = on_exec_finish
     ctx.all_queue = AllQueue()
 
     cfg["auth"]["token"] = resolve_token(cfg)
@@ -414,22 +417,25 @@ async def api_approve(req: ApproveRequest, _: None = Depends(require_token)):
     ctx.journal.append({"event": "approval_approved", "approval_id": ap.id,
                         "raw": ap.raw, "edited": ap.edited,
                         "bypass_soft": ap.bypass_soft})
+    _, clean_cmd = parse_raw(ap.raw)
     try:
-        res = await execute(ap.raw, ap.item, approved=True, wait_seconds=req.wait_seconds)
+        res = await execute(ap.raw, ap.item, approved=True,
+                            wait_seconds=req.wait_seconds,
+                            adapter=ap.meta.get("adapter"),
+                            source="approve", display_cmd=clean_cmd)
     except Exception:
         # Карточка уже изъята из очереди: при ошибке исполнения возвращаем её,
         # чтобы подтверждение не пропало.
         ctx.approvals.add_back(ap)
         raise
-    _, clean_cmd = parse_raw(ap.raw)
     if res["state"] in TERMINAL_STATES:
         reply_text = _format_chat_reply(ap.item.target_name, clean_cmd,
                                         res["exit_code"], res["output_tail"])
-        ctx.bus.publish("exec_done", source="approve",
-                        adapter=ap.meta.get("adapter"), exec_id=res["id"],
-                        raw=ap.raw, target=ap.item.target_name,
-                        state=res["state"], exit_code=res["exit_code"],
-                        output_tail=res["output_tail"], reply_text=reply_text)
+        publish_exec_done_event(
+            res["id"], adapter=ap.meta.get("adapter"), source="approve",
+            raw=ap.raw, target=ap.item.target_name, state=res["state"],
+            exit_code=res["exit_code"], output_tail=res["output_tail"],
+            reply_text=reply_text)
     return res
 
 @app.post("/api/reject")
@@ -715,18 +721,25 @@ async def ext_exec(req: ExtExecRequest, request: Request, _: None = Depends(requ
         ctx.journal.append({"event": "ext_command", "adapter": req.adapter, "raw": raw, "msg_hash": req.msg_hash, "url": req.url,
                             "target": item.target_name, "tier": item.tier, "action": item.action if bypass_exec else "auto",
                             "executed": True, "bypass": bp.active})
-        try: view = await execute(raw, item, approved=True, wait_seconds=req.wait_seconds)
+        try:
+            view = await execute(raw, item, approved=True,
+                                 wait_seconds=req.wait_seconds,
+                                 adapter=req.adapter, source="ext",
+                                 display_cmd=plan.command)
         except HTTPException as e: return {"ok": False, "reply_text": f"[bridge] {e.detail}"}
         
         exec_id = view["id"]
         if view["state"] in TERMINAL_STATES:
             reply = _format_chat_reply(item.target_name, plan.command, view["exit_code"], view["output_tail"])
-            ctx.bus.publish("exec_done", source="ext", adapter=req.adapter, exec_id=exec_id, raw=raw,
-                            target=item.target_name, state=view["state"], exit_code=view["exit_code"],
-                            output_tail=view["output_tail"], reply_text=reply)
+            publish_exec_done_event(
+                exec_id, adapter=req.adapter, source="ext", raw=raw,
+                target=item.target_name, state=view["state"],
+                exit_code=view["exit_code"], output_tail=view["output_tail"],
+                reply_text=reply)
         else:
             # Нетерминальное состояние: extension сама опросит jobs status/wait
-            # и получит exec_done только по факту завершения.
+            # и получит exec_done только по факту завершения; on_finish также
+            # дошлёт финальный exec_done, если команда завершится позже.
             reply = format_pending_reply(plan.command, view, exec_id, req.wait_seconds)
         return {"ok": True, "executed": True, "exec_id": exec_id, "reply_text": reply}
 

@@ -46,9 +46,14 @@ class RuntimeCtx:
         self.history = None
         self.all_queue = None
         self.exec_done_published = set()
+        # exec_id → метаданные чат-исполнения (adapter/source/target/display_cmd):
+        # нужно, чтобы запущенная из чата команда дослала финальный exec_done,
+        # даже если /api/approve или /ext/exec уже вернули RUNNING по таймауту.
+        self.exec_adapters: dict[str, dict] = {}
 
 
 ctx = RuntimeCtx()
+_exec_done_lock = threading.Lock()
 
 
 class EventBus:
@@ -626,7 +631,9 @@ def bypass_allows(item) -> bool:
     return True
 
 
-async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
+async def execute(raw: str, item, approved: bool, wait_seconds: int = 0,
+                  adapter: str | None = None, source: str = "approve",
+                  display_cmd: str | None = None):
     from fastapi import HTTPException
     if ctx.paused:
         raise HTTPException(429, "paused (kill switch) — /api/resume")
@@ -646,6 +653,13 @@ async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
         raise HTTPException(429, "paused (kill switch) — /api/resume")
     
     exec_id = runner.start(command, raw=raw, used_aliases=used)
+    if adapter:
+        ctx.exec_adapters[exec_id] = {
+            "adapter": adapter,
+            "source": source,
+            "target": getattr(item, "target_name", None) or "",
+            "display_cmd": display_cmd or raw,
+        }
     if ctx.bypass.active:
         ctx.bypass.tick()
     ctx.journal.append({
@@ -661,8 +675,6 @@ async def execute(raw: str, item, approved: bool, wait_seconds: int = 0):
     view = rec_view(runner.records[exec_id], vault)
     ctx.stats.record(raw, view["exit_code"])
     ctx.history.add(_history_exec_record(raw, item, view))
-    if view["state"] in TERMINAL_STATES:
-        ctx.exec_done_published.add(exec_id)
     return view
 
 
@@ -715,24 +727,81 @@ def _jobs_status_reply(rec, exec_id: str, waited_seconds: int = 0):
     return view, reply
 
 
-def _publish_exec_done_if_terminal(rec, adapter: str) -> bool:
+def publish_exec_done_event(exec_id: str, *, adapter: str | None,
+                            source: str, raw: str, state: str,
+                            exit_code: int | None, output_tail: str | None,
+                            reply_text: str,
+                            target: str | None = None) -> bool:
+    """Публикует финальный exec_done ровно один раз на exec_id."""
+    adapters = getattr(ctx, "exec_adapters", None)
+    if isinstance(adapters, dict):
+        adapters.pop(exec_id, None)
+    with _exec_done_lock:
+        if exec_id in ctx.exec_done_published:
+            return False
+        ctx.exec_done_published.add(exec_id)
+    payload: dict = {
+        "source": source,
+        "adapter": adapter,
+        "exec_id": exec_id,
+        "raw": raw,
+        "state": state,
+        "exit_code": exit_code,
+        "output_tail": output_tail,
+        "reply_text": reply_text,
+    }
+    if target is not None:
+        payload["target"] = target
+    ctx.bus.publish("exec_done", **payload)
+    return True
+
+
+def _publish_exec_done_if_terminal(rec, adapter: str, *,
+                                   source: str = "jobs",
+                                   target: str | None = None,
+                                   display_cmd: str | None = None) -> bool:
     if rec.state not in TERMINAL_STATES:
         return False
-    if rec.id in ctx.exec_done_published:
-        return False
-    ctx.exec_done_published.add(rec.id)
     view = rec_view(rec, ctx.vault)
-    reply_text = _format_terminal_reply(rec, view)
-    ctx.bus.publish("exec_done",
-                    source="jobs",
-                    adapter=adapter,
-                    exec_id=rec.id,
-                    raw=rec.raw or rec.command,
-                    state=view["state"],
-                    exit_code=view["exit_code"],
-                    output_tail=view["output_tail"],
-                    reply_text=reply_text)
-    return True
+    event_raw = rec.raw or rec.command
+    if source in ("approve", "ext"):
+        reply_text = _format_chat_reply(
+            target or "", display_cmd or event_raw,
+            view["exit_code"], view["output_tail"])
+    else:
+        reply_text = _format_terminal_reply(rec, view)
+    return publish_exec_done_event(
+        rec.id, adapter=adapter, source=source, raw=event_raw,
+        state=view["state"], exit_code=view["exit_code"],
+        output_tail=view["output_tail"], reply_text=reply_text,
+        target=target if source in ("approve", "ext") else None)
+
+
+def on_exec_finish(rec) -> None:
+    """Watcher runner'а: завершение команды.
+
+    Дописывает историю и, если команда была запущена из чата, пушит
+    финальный exec_done. Это покрывает случай, когда /api/approve вернул
+    RUNNING по 20-секундному таймауту, а команда (например, WinRM на
+    медленном хосте) завершилась позже.
+    """
+    meta = None
+    adapters = getattr(ctx, "exec_adapters", None)
+    if isinstance(adapters, dict):
+        meta = adapters.pop(rec.id, None)
+    try:
+        # INTERRUPTED (kill-switch) доставляет отдельное событие killed;
+        # не перетираем его финальным ответом команды.
+        if meta and meta.get("adapter") and rec.state != "INTERRUPTED":
+            _publish_exec_done_if_terminal(
+                rec, meta["adapter"],
+                source=meta.get("source") or "approve",
+                target=meta.get("target"),
+                display_cmd=meta.get("display_cmd"))
+    finally:
+        history = getattr(ctx, "history", None)
+        if history is not None:
+            history.finish_exec(rec)
 
 
 async def handle_jobs(op: str, exec_id: str, arg: str,

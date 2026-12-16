@@ -375,6 +375,16 @@ scope `files` не задан; запись файлов идёт отдельн
 `ctx.exec_done_published`), гарантируя доставку финала в композер даже
 если синхронный ответ `dispatchCmd` потерялся.
 
+Если команда была запущена из чата через `/api/approve` (ожидание 20 с)
+или `/ext/exec` и не успела завершиться за `wait_seconds`, сервер
+запоминает метаданные чат-исполнения в `ctx.exec_adapters` (`exec_id →
+adapter/source/target/display_cmd`). Watcher `ExecRunner` по завершении
+вызывает `on_exec_finish`: дозаписывает историю и публикует финальный
+`exec_done` тому же адаптеру, даже если HTTP-ответ уже вернул `RUNNING`.
+Публикация идёт через `publish_exec_done_event` и дедуплицируется по
+`exec_id`, поэтому `jobs status/wait`, синхронный ответ approve/ext и
+`on_finish` не доставляют дубль.
+
 ---
 
 ## 7. Режимы BYPASS
@@ -757,9 +767,11 @@ MSI-шим. PSReadLine выключать. ConPTY Enter=CR.
 Если команда не успела завершиться за `wait_seconds`, запись истории
 создаётся с текущим `state` (`RUNNING` или `NEEDS_INPUT`), а по
 завершении дополняется через
-`ExecRunner.on_finish` (`History.finish_exec`): `state`, `exit_code`,
-`finished`, `finished_at`, `duration_ms`. Файл переписывается с
-сохранением остальных строк, поэтому старый аудит не теряется.
+`ExecRunner.on_finish` (`on_exec_finish` → `History.finish_exec`):
+`state`, `exit_code`, `finished`, `finished_at`, `duration_ms`.
+Тот же `on_exec_finish` публикует отложенный `exec_done` для
+чат-исполнений (см. §6). Файл переписывается с сохранением остальных
+строк, поэтому старый аудит не теряется.
 
 ### 12.3 EventBus — события для панели и расширения
 
