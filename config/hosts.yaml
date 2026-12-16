@@ -11,7 +11,7 @@ targets:
     user: root
     port: 22
     tags: [node, prod]
-    tty: false        # true — только для интерактивных установщиков (ssh -tt)
+    tty: false              # true — только для интерактивных установщиков (ssh -tt)
     identity: C:\Users\you\.ssh\id_ed25519   # путь к приватному ключу (по желанию)
 
   vps_dev:
@@ -20,20 +20,20 @@ targets:
     user: admin
     port: 22
     tags: [node, dev]
-    tty: false        # true — только для интерактивных установщиков (ssh -tt)    
+    tty: false              # true — только для интерактивных установщиков (ssh -tt)    
 
   win_1:
     type: winrm
     host: 192.168.1.100
     user: Lenovo
-    password: win_1_pswd          # алиас из secrets.yaml
+    password: win_1_pswd    # алиас из secrets.yaml
     port: 5985
     tags: [dev]
 
   router1:
     type: routeros
-    protocol: https
+    protocol: http          # https если есть сертификат
     host: 192.0.2.1
     user: admin
-    password: router1_pswd          # алиас из secrets.yaml
+    password: router1_pswd  # алиас из secrets.yaml
     tags: [router]
