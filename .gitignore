@@ -1,6 +1,6 @@
 # --- личные данные (никогда не коммитить) ---
-config/hosts.yaml
-config/secrets.yaml
+#config/hosts.yaml
+#config/secrets.yaml
 config/token.secret
 logs/
 backups/

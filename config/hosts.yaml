@@ -1,0 +1,39 @@
+# Пример config/hosts.yaml. Скопируйте в hosts.yaml и подставьте свои значения.
+# Адреса ниже — из зарезервированных для документации диапазонов (RFC 5737).
+#
+# Типы целей: ssh | winrm | routeros   (локальный PowerShell доступен как @local)
+# tags: prod/dev/... — тег prod повышает строгость (подтверждение с пином).
+# Пароли здесь не хранятся: поле password — это ИМЯ секрета из secrets.yaml.
+targets:
+  vps1:
+    type: ssh
+    host: 203.0.113.10
+    user: root
+    port: 22
+    tags: [node, prod]
+    tty: false        # true — только для интерактивных установщиков (ssh -tt)
+    identity: C:\Users\you\.ssh\id_ed25519   # путь к приватному ключу (по желанию)
+
+  vps_dev:
+    type: ssh
+    host: 198.51.100.7
+    user: admin
+    port: 22
+    tags: [node, dev]
+    tty: false        # true — только для интерактивных установщиков (ssh -tt)    
+
+  win_1:
+    type: winrm
+    host: 192.168.1.100
+    user: Lenovo
+    password: win_1_pswd          # алиас из secrets.yaml
+    port: 5985
+    tags: [dev]
+
+  router1:
+    type: routeros
+    protocol: https
+    host: 192.0.2.1
+    user: admin
+    password: router1_pswd          # алиас из secrets.yaml
+    tags: [router]

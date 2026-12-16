@@ -38,6 +38,7 @@
 ## Установка
 
 ```powershell
+cd c:/
 git clone https://github.com/f1online-fixme/agent-bridge-bomzhara-edition.git agent-bridge
 cd agent-bridge
 powershell -ExecutionPolicy Bypass -File .\install.ps1
