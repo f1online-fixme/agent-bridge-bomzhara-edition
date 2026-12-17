@@ -32,8 +32,9 @@
 
 - Windows 10 1809+ / Windows 11 (нужен ConPTY); Linux и macOS **не поддерживаются** (терминал и обёртка команд написаны под PowerShell).
 - Python 3.10+.
-- PowerShell 7 (`pwsh`) желателен, Windows PowerShell 5.1 тоже подходит.
+- PowerShell 7 (`pwsh`) желателен: https://github.com/PowerShell/PowerShell
 - Chrome или другой Chromium-браузер (расширение MV3, устанавливается в режиме разработчика).
+- Git: https://git-scm.com/install/windows
 
 ## Установка
 
@@ -72,6 +73,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `                              | маскируется в выводе                                          |
 
 В панели: карточки подтверждения (пин вводится вручную), история, живой терминал, режим BYPASS (`soft` / `full` / `prod_ok`) и кнопка **STOP**, которая останавливает запуск любых новых команд.
+
 !!! Внимание !!! Режим bypass full + prod не запрашивает подтверждения команд и автоматически отправляет результат в ленту чата, т.е. оператор в данном режиме просто наблюдатель!
 
 ## Поддерживаемые чаты
